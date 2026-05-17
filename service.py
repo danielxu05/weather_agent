@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+import datetime
+import re
+from typing import Dict, List, Optional
+
+from .activity import ACTIVITY_PROFILES, build_action_plan, choose_requested_window, normalize_activity
+from .forecast import aggregate_weather
+from .geocode import geocode_place
+from .locations import list_known_locations
+from .recommendation import generate_recommendation
+
+
+WEEKDAYS = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
+
+DAYPART_HOURS = {
+    "morning": 8,
+    "afternoon": 14,
+    "evening": 18,
+    "night": 20,
+}
+
+DATE_WITH_TIME_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})[ t]+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b")
+
+
+def parse_target_datetime(value: str, now: Optional[datetime.datetime] = None) -> datetime.datetime:
+    if not value or not value.strip():
+        raise ValueError("Target time is required.")
+
+    text = value.strip().lower()
+    try:
+        return datetime.datetime.fromisoformat(text)
+    except ValueError:
+        pass
+
+    date_time_match = DATE_WITH_TIME_RE.search(text)
+    if date_time_match:
+        target_date = datetime.date.fromisoformat(date_time_match.group(1))
+        hour = int(date_time_match.group(2))
+        minute = int(date_time_match.group(3) or 0)
+        suffix = date_time_match.group(4)
+        if suffix == "pm" and hour < 12:
+            hour += 12
+        if suffix == "am" and hour == 12:
+            hour = 0
+        if hour > 23 or minute > 59:
+            raise ValueError("Invalid time in '{}'. Use a time like '4:00 PM'.".format(value))
+        return datetime.datetime.combine(target_date, datetime.time(hour=hour, minute=minute))
+
+    now = now or datetime.datetime.now()
+    hour = 9
+    for daypart, daypart_hour in DAYPART_HOURS.items():
+        if daypart in text:
+            hour = daypart_hour
+            break
+
+    time_match = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", text)
+    minute = 0
+    if time_match:
+        hour = int(time_match.group(1))
+        minute = int(time_match.group(2) or 0)
+        suffix = time_match.group(3)
+        if suffix == "pm" and hour < 12:
+            hour += 12
+        if suffix == "am" and hour == 12:
+            hour = 0
+
+    if "tomorrow" in text:
+        target_date = now.date() + datetime.timedelta(days=1)
+    elif "today" in text:
+        target_date = now.date()
+    else:
+        target_weekday = None
+        for name, weekday in WEEKDAYS.items():
+            if name in text:
+                target_weekday = weekday
+                break
+        if target_weekday is None:
+            raise ValueError("Use an ISO datetime like '2026-05-17 09:00' or a simple phrase like 'tomorrow morning'.")
+        days_ahead = (target_weekday - now.weekday()) % 7
+        if days_ahead == 0:
+            days_ahead = 7
+        target_date = now.date() + datetime.timedelta(days=days_ahead)
+
+    return datetime.datetime.combine(target_date, datetime.time(hour=hour, minute=minute))
+
+
+def _serialize_point(point: dict) -> dict:
+    serialized = dict(point)
+    if isinstance(serialized.get("time"), datetime.datetime):
+        serialized["time"] = serialized["time"].isoformat()
+    return serialized
+
+
+def _serialize_timeline(forecast: List[dict], start_time: datetime.datetime, duration_hours: int) -> List[dict]:
+    end_time = start_time + datetime.timedelta(hours=duration_hours)
+    points = []
+    for point in forecast:
+        point_time = point["time"]
+        if start_time <= point_time <= end_time:
+            points.append(
+                {
+                    "time": point_time.isoformat(),
+                    "temperature_c": point.get("temperature_c"),
+                    "precipitation_mm": point.get("precipitation_mm"),
+                    "precipitation_probability_pct": point.get("precipitation_probability_pct"),
+                    "wind_speed_kmh": point.get("wind_speed_kmh"),
+                    "wind_gust_kmh": point.get("wind_gust_kmh"),
+                    "cloud_cover_pct": point.get("cloud_cover_pct"),
+                    "humidity_pct": point.get("humidity_pct"),
+                    "uv_index": point.get("uv_index"),
+                    "uv_index_clear_sky": point.get("uv_index_clear_sky"),
+                }
+            )
+    return points
+
+
+def _score_location_match(location: dict, activity_key: str) -> Optional[str]:
+    category = location.get("category")
+    if category and category not in ("general", activity_key):
+        return "This location is tagged as {}, but the requested activity is {}.".format(category, activity_key)
+    return None
+
+
+def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4) -> dict:
+    activity_key = normalize_activity(activity_text)
+    profile = ACTIVITY_PROFILES[activity_key]
+    target_time = parse_target_datetime(target_time_text)
+    location = geocode_place(location_query)
+
+    start = (target_time.date() - datetime.timedelta(days=1)).isoformat()
+    end = (target_time.date() + datetime.timedelta(days=1)).isoformat()
+    weather = aggregate_weather(location, start, end)
+
+    best = choose_requested_window(weather["hourly"], profile, target_time, window_hours=window_hours)
+    selected = dict(best["point"])
+    selected["decision"] = best["decision"]
+
+    risks: List[str] = list(best.get("risks", []))
+    location_warning = _score_location_match(location, activity_key)
+    if location_warning:
+        risks.append(location_warning)
+    for alert in weather.get("alerts", []):
+        if alert.get("event"):
+            risks.append("NOAA alert: {}".format(alert["event"]))
+
+    recommendation = generate_recommendation(profile, location, selected, best["rating"], risks, weather.get("alerts"))
+    action_plan = build_action_plan(profile, selected, best["rating"], risks, best["best_window"])
+
+    return {
+        "activity": activity_key,
+        "location": {
+            "name": location.get("name"),
+            "admin1": location.get("admin1"),
+            "country": location.get("country"),
+            "latitude": location.get("latitude"),
+            "longitude": location.get("longitude"),
+            "timezone": location.get("timezone"),
+            "resolver": location.get("resolver"),
+            "category": location.get("category"),
+        },
+        "requested_time": target_time.isoformat(),
+        "score": best["rating"]["score"],
+        "decision": best["decision"],
+        "best_window": best["best_window"],
+        "selected_time": selected["time"].isoformat(),
+        "risks": risks[:6],
+        "recommendation": recommendation,
+        "action_plan": action_plan,
+        "weather": _serialize_point(best["point"]),
+        "timeline": _serialize_timeline(weather["hourly"], selected["time"], window_hours),
+        "component_scores": best["rating"]["component_scores"],
+        "sources": weather["sources"],
+    }
+
+
+def score_location_heatmap(target_time_text: str, activity_text: str, window_hours: int = 4) -> dict:
+    activity_key = normalize_activity(activity_text)
+    profile = ACTIVITY_PROFILES[activity_key]
+    target_time = parse_target_datetime(target_time_text)
+    start = (target_time.date() - datetime.timedelta(days=1)).isoformat()
+    end = (target_time.date() + datetime.timedelta(days=1)).isoformat()
+
+    points = []
+    for location in list_known_locations():
+        if location.get("category") != activity_key:
+            continue
+        try:
+            weather = aggregate_weather(location, start, end)
+            best = choose_requested_window(weather["hourly"], profile, target_time, window_hours=window_hours)
+            selected = best["point"]
+            points.append(
+                {
+                    "name": location["name"],
+                    "category": location["category"],
+                    "latitude": location["latitude"],
+                    "longitude": location["longitude"],
+                    "score": best["rating"]["score"],
+                    "decision": best["decision"],
+                    "best_window": best["best_window"],
+                    "selected_time": selected["time"].isoformat(),
+                    "temperature_c": selected.get("temperature_c"),
+                    "precipitation_mm": selected.get("precipitation_mm"),
+                    "wind_speed_kmh": selected.get("wind_speed_kmh"),
+                    "wind_gust_kmh": selected.get("wind_gust_kmh"),
+                    "risks": best.get("risks", [])[:3],
+                }
+            )
+        except Exception as exc:
+            points.append(
+                {
+                    "name": location["name"],
+                    "category": location["category"],
+                    "latitude": location["latitude"],
+                    "longitude": location["longitude"],
+                    "error": str(exc),
+                }
+            )
+
+    valid_scores = [point["score"] for point in points if "score" in point]
+    return {
+        "activity": activity_key,
+        "requested_time": target_time.isoformat(),
+        "count": len(points),
+        "average_score": round(sum(valid_scores) / len(valid_scores), 1) if valid_scores else None,
+        "points": sorted(points, key=lambda item: item.get("score", -1), reverse=True),
+    }
