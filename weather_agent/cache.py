@@ -217,6 +217,63 @@ def upsert_destination_records(records: list[dict]) -> tuple[int, int, int]:
     return inserted, updated, skipped
 
 
+def log_search_event(event: dict) -> bool:
+    payload = {
+        "destination_id": event.get("destination_id"),
+        "raw_destination": event.get("raw_destination") or "",
+        "normalized_destination": normalize_destination_name(event.get("normalized_destination") or event.get("raw_destination") or ""),
+        "activity_type": event.get("activity_type"),
+        "requested_start": _iso_or_none(event.get("requested_start")),
+        "requested_end": _iso_or_none(event.get("requested_end")),
+        "window_hours": event.get("window_hours"),
+        "endpoint": event.get("endpoint"),
+        "destination_cache_hit": event.get("destination_cache_hit"),
+        "weather_cache_hit": event.get("weather_cache_hit"),
+        "decision": event.get("decision"),
+        "score": event.get("score"),
+        "success": event.get("success", True),
+        "error_message": event.get("error_message"),
+        "duration_ms": event.get("duration_ms"),
+    }
+    try:
+        if _insforge_configured() and not _database_url():
+            _insforge_request("POST", _records_path("search_events"), data=json.dumps([payload], default=_json_default))
+            return True
+        if _database_url() and psycopg:
+            with db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO search_events (
+                          destination_id, raw_destination, normalized_destination, activity_type,
+                          requested_start, requested_end, window_hours, endpoint,
+                          destination_cache_hit, weather_cache_hit, decision, score,
+                          success, error_message, duration_ms
+                        )
+                        VALUES (
+                          %(destination_id)s, %(raw_destination)s, %(normalized_destination)s, %(activity_type)s,
+                          %(requested_start)s, %(requested_end)s, %(window_hours)s, %(endpoint)s,
+                          %(destination_cache_hit)s, %(weather_cache_hit)s, %(decision)s, %(score)s,
+                          %(success)s, %(error_message)s, %(duration_ms)s
+                        )
+                        """,
+                        payload,
+                    )
+                conn.commit()
+            return True
+    except Exception:
+        LOGGER.exception("search_event_write_failure", extra={"destination": payload.get("normalized_destination")})
+    return False
+
+
+def _iso_or_none(value: object) -> Optional[str]:
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        return value.isoformat()
+    if value is None:
+        return None
+    return str(value)
+
+
 def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) -> tuple[dict, bool]:
     normalized = normalize_destination_name(input_name)
     if not normalized:

@@ -3,10 +3,11 @@ from __future__ import annotations
 import datetime
 import logging
 import re
+import time
 from typing import Dict, List, Optional
 
 from .activity import ACTIVITY_PROFILES, build_action_plan, choose_requested_window, normalize_activity
-from .cache import find_or_create_destination, get_cached_weather, store_weather_cache, timed_event
+from .cache import find_or_create_destination, get_cached_weather, log_search_event, normalize_destination_name, store_weather_cache, timed_event
 from .forecast import aggregate_weather
 from .geocode import geocode_place
 from .locations import list_known_locations
@@ -167,7 +168,8 @@ def _aggregate_weather_with_cache(location: dict, target_time: datetime.datetime
     return weather
 
 
-def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4) -> dict:
+def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4, endpoint: str = "plan") -> dict:
+    started = time.perf_counter()
     finish_request = timed_event("forecast_request", destination=location_query, activityType=activity_text)
     activity_key = normalize_activity(activity_text)
     profile = ACTIVITY_PROFILES[activity_key]
@@ -216,7 +218,27 @@ def plan_activity(location_query: str, target_time_text: str, activity_text: str
         "component_scores": best["rating"]["component_scores"],
         "sources": weather["sources"],
     }
-    finish_request(cacheHit=bool(weather.get("sources", {}).get("cached")), destinationCacheHit=destination_cached)
+    weather_cache_hit = bool(weather.get("sources", {}).get("cached"))
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    finish_request(cacheHit=weather_cache_hit, destinationCacheHit=destination_cached)
+    log_search_event(
+        {
+            "destination_id": location.get("id"),
+            "raw_destination": location_query,
+            "normalized_destination": normalize_destination_name(location_query),
+            "activity_type": activity_key,
+            "requested_start": target_time,
+            "requested_end": target_time + datetime.timedelta(hours=window_hours),
+            "window_hours": window_hours,
+            "endpoint": endpoint,
+            "destination_cache_hit": destination_cached,
+            "weather_cache_hit": weather_cache_hit,
+            "decision": best["decision"],
+            "score": best["rating"]["score"],
+            "success": True,
+            "duration_ms": duration_ms,
+        }
+    )
     return response
 
 
@@ -226,7 +248,7 @@ def forecast_api_response(destination: str, activity_type: str, start_time: str,
         requested_start = parse_target_datetime(start_time).replace(tzinfo=None)
         requested_end = parse_target_datetime(end_time).replace(tzinfo=None)
         window_hours = max(1, min(12, int((requested_end - requested_start).total_seconds() // 3600) or 1))
-    result = plan_activity(destination, start_time, activity_type, window_hours=window_hours)
+    result = plan_activity(destination, start_time, activity_type, window_hours=window_hours, endpoint="api_forecast")
 
     location = result["location"]
     cached = bool(result.get("sources", {}).get("cached"))
