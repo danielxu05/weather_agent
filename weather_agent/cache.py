@@ -160,6 +160,63 @@ def _destination_from_row(row: dict) -> dict:
     }
 
 
+def upsert_destination_records(records: list[dict]) -> tuple[int, int, int]:
+    """Insert or update destination records.
+
+    The destination registry is activity-neutral. `place_type` can be `golf`,
+    `hiking`, `park`, `beach`, or another future activity/location class.
+    """
+    if not records or not _insforge_configured():
+        return (0, 0, len(records))
+
+    inserted = 0
+    updated = 0
+    skipped = 0
+    for record in records:
+        provider_place_id = record.get("provider_place_id")
+        normalized = normalize_destination_name(record.get("normalized_name") or record.get("input_name") or "")
+        if not normalized or not record.get("latitude") or not record.get("longitude"):
+            skipped += 1
+            continue
+        payload = dict(record)
+        payload["normalized_name"] = normalized
+
+        try:
+            existing = []
+            if provider_place_id:
+                existing = _records_from_payload(
+                    _insforge_request(
+                        "GET",
+                        _records_path("destinations", {"provider_place_id": "eq.{}".format(provider_place_id), "limit": "1"}),
+                    )
+                )
+            if not existing:
+                existing = _records_from_payload(
+                    _insforge_request(
+                        "GET",
+                        _records_path("destinations", {"normalized_name": "eq.{}".format(normalized), "limit": "1"}),
+                    )
+                )
+
+            if existing:
+                target_id = existing[0]["id"]
+                update_payload = {**payload, "updated_at": datetime.datetime.now().isoformat()}
+                _insforge_request(
+                    "PATCH",
+                    _records_path("destinations", {"id": "eq.{}".format(target_id)}),
+                    data=json.dumps(update_payload, default=_json_default),
+                )
+                updated += 1
+            else:
+                _insforge_request("POST", _records_path("destinations"), data=json.dumps([payload], default=_json_default))
+                inserted += 1
+        except Exception:
+            LOGGER.exception("destination_upsert_failure", extra={"destination": normalized})
+            skipped += 1
+
+    return inserted, updated, skipped
+
+
 def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) -> tuple[dict, bool]:
     normalized = normalize_destination_name(input_name)
     if not normalized:

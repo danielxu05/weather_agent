@@ -4,8 +4,11 @@ import argparse
 import datetime
 import logging
 import os
+from typing import Iterable
 
-from .cache import cache_enabled, init_cache_schema
+import requests
+
+from .cache import cache_enabled, init_cache_schema, normalize_destination_name, upsert_destination_records
 from .service import plan_activity
 
 
@@ -26,6 +29,11 @@ SEED_DESTINATIONS = [
     "Santa Cruz",
     "Pinnacles National Park",
 ]
+
+OVERPASS_URL = os.getenv("OVERPASS_URL", "https://overpass.kumi.systems/api/interpreter")
+SEATTLE_LATITUDE = 47.6062
+SEATTLE_LONGITUDE = -122.3321
+DEFAULT_BACKFILL_RADIUS_KM = 80
 
 
 def configure_logging() -> None:
@@ -61,11 +69,86 @@ def seed_cache() -> int:
     return 1 if failures and successes == 0 else 0
 
 
+def _overpass_center(element: dict) -> tuple[float | None, float | None]:
+    if "lat" in element and "lon" in element:
+        return float(element["lat"]), float(element["lon"])
+    center = element.get("center") or {}
+    if "lat" in center and "lon" in center:
+        return float(center["lat"]), float(center["lon"])
+    return None, None
+
+
+def _golf_records_from_overpass(elements: Iterable[dict]) -> list[dict]:
+    records = []
+    for element in elements:
+        tags = element.get("tags") or {}
+        name = (tags.get("name") or "").strip()
+        if not name:
+            continue
+        latitude, longitude = _overpass_center(element)
+        if latitude is None or longitude is None:
+            continue
+        city = tags.get("addr:city") or tags.get("is_in:city") or tags.get("addr:county")
+        region = "WA" if not city else "{}, WA".format(city)
+        records.append(
+            {
+                "input_name": name,
+                "normalized_name": normalize_destination_name(name),
+                "display_name": name,
+                "place_type": "golf",
+                "latitude": latitude,
+                "longitude": longitude,
+                "country": "US",
+                "region": region,
+                "timezone": "America/Los_Angeles",
+                "geocoding_provider": "openstreetmap_overpass",
+                "provider_place_id": "osm:{}:{}".format(element.get("type"), element.get("id")),
+            }
+        )
+    return records
+
+
+def backfill_golf_courses(radius_km: int = DEFAULT_BACKFILL_RADIUS_KM, dry_run: bool = False) -> int:
+    configure_logging()
+    if not cache_enabled():
+        print("Backfill skipped; configure INSFORGE_API_URL and INSFORGE_API_KEY first.")
+        return 1
+
+    radius_m = max(1, radius_km) * 1000
+    query = """
+    [out:json][timeout:45];
+    (
+      node["leisure"="golf_course"](around:{radius},{lat},{lon});
+      way["leisure"="golf_course"](around:{radius},{lat},{lon});
+      relation["leisure"="golf_course"](around:{radius},{lat},{lon});
+    );
+    out center tags;
+    """.format(radius=radius_m, lat=SEATTLE_LATITUDE, lon=SEATTLE_LONGITUDE)
+    response = requests.post(OVERPASS_URL, data=query, headers={"User-Agent": "weather-agent-backfill/0.1"}, timeout=60)
+    response.raise_for_status()
+    elements = response.json().get("elements", [])
+    records = _golf_records_from_overpass(elements)
+    print("Found {} named golf course destination(s) within {} km of Seattle.".format(len(records), radius_km))
+    if dry_run:
+        for record in records[:25]:
+            print("- {display_name} ({latitude:.5f}, {longitude:.5f}) [{provider_place_id}]".format(**record))
+        if len(records) > 25:
+            print("... {} more".format(len(records) - 25))
+        return 0
+
+    inserted, updated, skipped = upsert_destination_records(records)
+    print("Backfill summary: {} inserted, {} updated, {} skipped.".format(inserted, updated, skipped))
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deployment helpers for Weather Agent.")
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("init-db", help="Create destination and weather cache tables.")
     subcommands.add_parser("seed-cache", help="Seed destination-first weather cache.")
+    golf_backfill = subcommands.add_parser("backfill-golf-courses", help="Backfill Seattle-area golf courses into destinations.")
+    golf_backfill.add_argument("--radius-km", type=int, default=DEFAULT_BACKFILL_RADIUS_KM)
+    golf_backfill.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
     configure_logging()
@@ -75,6 +158,8 @@ def main() -> int:
         return 0
     if args.command == "seed-cache":
         return seed_cache()
+    if args.command == "backfill-golf-courses":
+        return backfill_golf_courses(radius_km=args.radius_km, dry_run=args.dry_run)
     return 1
 
 
