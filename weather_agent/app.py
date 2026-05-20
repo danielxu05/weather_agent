@@ -1036,8 +1036,19 @@ def homepage() -> HTMLResponse:
 
     function selectDestinationSuggestion(item) {
       locationInput.value = item.destination;
+      syncActivityFromSuggestion(item);
       hideDestinationSuggestions();
       locationInput.focus();
+    }
+
+    function syncActivityFromSuggestion(item) {
+      const placeType = String(item.place_type || "").toLowerCase();
+      const activitySelect = form.elements.activity;
+      const hasMatchingActivity = [...activitySelect.options].some((option) => option.value === placeType);
+      if (hasMatchingActivity && activitySelect.value !== placeType) {
+        activitySelect.value = placeType;
+        activitySelect.dispatchEvent(new Event("change", { bubbles: true }));
+      }
     }
 
     function hideDestinationSuggestions() {
