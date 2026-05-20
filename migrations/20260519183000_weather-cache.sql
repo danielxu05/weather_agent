@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS destinations (
   longitude DOUBLE PRECISION NOT NULL,
   country TEXT,
   region TEXT,
+  city TEXT,
+  state TEXT,
   timezone TEXT,
   geocoding_provider TEXT,
   provider_place_id TEXT,

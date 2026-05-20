@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .locations import list_known_locations
+from .destination_search import suggest_destinations
 from .service import forecast_api_response, plan_activity, score_location_heatmap
 
 
@@ -711,7 +712,8 @@ def homepage() -> HTMLResponse:
     <form id="planner">
       <label>
         Where are you going?
-        <input name="location" value="Mount Si" autocomplete="off" />
+        <input name="location" value="Mount Si" autocomplete="off" list="destinationSuggestions" />
+        <datalist id="destinationSuggestions"></datalist>
       </label>
       <label>
         What activity?
@@ -863,8 +865,36 @@ def homepage() -> HTMLResponse:
     let activeTrendMetric = null;
     let timelineSummaryText = "Hover a metric card to isolate that trend";
     let requestSeq = 0;
+    let destinationSuggestTimer = null;
+    const locationInput = form.elements.location;
+    const destinationSuggestions = document.querySelector("#destinationSuggestions");
 
     form.elements.time.value = formatDefaultTime(new Date());
+
+    locationInput.addEventListener("input", () => {
+      window.clearTimeout(destinationSuggestTimer);
+      const query = locationInput.value.trim();
+      if (query.length < 2) {
+        destinationSuggestions.replaceChildren();
+        return;
+      }
+      destinationSuggestTimer = window.setTimeout(async () => {
+        try {
+          const response = await fetch(`/api/destinations/suggest?q=${encodeURIComponent(query)}&limit=8`);
+          if (!response.ok) return;
+          const payload = await response.json();
+          destinationSuggestions.replaceChildren();
+          (payload.suggestions || []).forEach((item) => {
+            const option = document.createElement("option");
+            option.value = item.destination;
+            option.label = item.label;
+            destinationSuggestions.appendChild(option);
+          });
+        } catch (err) {
+          destinationSuggestions.replaceChildren();
+        }
+      }, 120);
+    });
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1294,7 +1324,7 @@ def homepage() -> HTMLResponse:
         drawHoverDot(ctx, x, point.wind_gust_kmh, "#bc7a00", state);
       }
       if (!state.activeMetric || state.activeMetric === "uv") {
-        drawHoverDot(ctx, x, Number(point.uv_index || 0) * 4, "#6d5bd0", state);
+        drawHoverDot(ctx, x, state.activeMetric === "uv" ? Number(point.uv_index || 0) : Number(point.uv_index || 0) * 4, "#6d5bd0", state);
       }
       ctx.restore();
     }
@@ -1541,6 +1571,11 @@ def health() -> dict:
 @app.get("/locations")
 def locations() -> dict:
     return {"locations": list_known_locations()}
+
+
+@app.get("/api/destinations/suggest")
+def destination_suggestions(q: str = Query("", min_length=0), limit: int = Query(8, ge=1, le=20)) -> dict:
+    return {"suggestions": suggest_destinations(q, limit)}
 
 
 @app.post("/plan")

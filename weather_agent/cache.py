@@ -149,12 +149,14 @@ def _destination_from_row(row: dict) -> dict:
     return {
         "id": str(row["id"]),
         "name": row.get("display_name") or row.get("input_name"),
-        "category": "general",
+        "category": row.get("place_type") or "general",
         "country": row.get("country"),
         "latitude": row.get("latitude"),
         "longitude": row.get("longitude"),
         "timezone": row.get("timezone") or "UTC",
         "admin1": row.get("region"),
+        "city": row.get("city"),
+        "state": row.get("state"),
         "terrain": "general",
         "resolver": row.get("geocoding_provider") or "cache",
     }
@@ -274,6 +276,39 @@ def _iso_or_none(value: object) -> Optional[str]:
     return str(value)
 
 
+def list_destination_records(limit: int = 1000) -> list[dict]:
+    columns = (
+        "id,input_name,normalized_name,display_name,place_type,latitude,longitude,"
+        "country,region,city,state,timezone,geocoding_provider,provider_place_id,updated_at"
+    )
+    safe_limit = max(1, min(int(limit or 1000), 5000))
+    try:
+        if _insforge_configured() and not _database_url():
+            payload = _insforge_request(
+                "GET",
+                _records_path("destinations", {"select": columns, "limit": str(safe_limit), "order": "updated_at.desc"}),
+            )
+            return [dict(row) for row in _records_from_payload(payload)]
+        if _database_url() and psycopg:
+            with db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT id, input_name, normalized_name, display_name, place_type, latitude, longitude,
+                               country, region, city, state, timezone, geocoding_provider,
+                               provider_place_id, updated_at
+                        FROM destinations
+                        ORDER BY updated_at DESC
+                        LIMIT %s
+                        """,
+                        (safe_limit,),
+                    )
+                    return [dict(row) for row in cur.fetchall()]
+    except Exception:
+        LOGGER.exception("destination_list_failure")
+    return []
+
+
 def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) -> tuple[dict, bool]:
     normalized = normalize_destination_name(input_name)
     if not normalized:
@@ -306,9 +341,9 @@ def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) 
                     """
                     INSERT INTO destinations (
                       input_name, normalized_name, display_name, place_type, latitude, longitude,
-                      country, region, timezone, geocoding_provider, provider_place_id, updated_at
+                      country, region, city, state, timezone, geocoding_provider, provider_place_id, updated_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
                     RETURNING *
                     """,
                     (
@@ -320,6 +355,8 @@ def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) 
                         location["longitude"],
                         location.get("country"),
                         location.get("admin1"),
+                        location.get("city"),
+                        location.get("state"),
                         location.get("timezone") or "UTC",
                         location.get("resolver"),
                         location.get("provider_place_id"),
@@ -435,6 +472,8 @@ def _find_or_create_destination_insforge(input_name: str, normalized: str, geoco
             "longitude": location["longitude"],
             "country": location.get("country"),
             "region": location.get("admin1"),
+            "city": location.get("city"),
+            "state": location.get("state"),
             "timezone": location.get("timezone") or "UTC",
             "geocoding_provider": location.get("resolver"),
             "provider_place_id": location.get("provider_place_id"),

@@ -4,6 +4,7 @@ import argparse
 import datetime
 import logging
 import os
+import time
 from typing import Iterable
 
 import requests
@@ -31,9 +32,11 @@ SEED_DESTINATIONS = [
 ]
 
 OVERPASS_URL = os.getenv("OVERPASS_URL", "https://overpass.kumi.systems/api/interpreter")
+NOMINATIM_REVERSE_URL = os.getenv("NOMINATIM_REVERSE_URL", "https://nominatim.openstreetmap.org/reverse")
 SEATTLE_LATITUDE = 47.6062
 SEATTLE_LONGITUDE = -122.3321
 DEFAULT_BACKFILL_RADIUS_KM = 80
+REVERSE_GEOCODE_PAUSE_SECONDS = 1.0
 
 
 def configure_logging() -> None:
@@ -78,8 +81,38 @@ def _overpass_center(element: dict) -> tuple[float | None, float | None]:
     return None, None
 
 
+def _reverse_city_state(latitude: float, longitude: float) -> tuple[str | None, str | None]:
+    params = {
+        "format": "jsonv2",
+        "lat": latitude,
+        "lon": longitude,
+        "zoom": 10,
+        "addressdetails": 1,
+    }
+    response = requests.get(
+        NOMINATIM_REVERSE_URL,
+        params=params,
+        headers={"User-Agent": "weather-agent-backfill/0.1"},
+        timeout=20,
+    )
+    response.raise_for_status()
+    address = response.json().get("address") or {}
+    city = (
+        address.get("city")
+        or address.get("town")
+        or address.get("village")
+        or address.get("suburb")
+        or address.get("county")
+    )
+    state = address.get("state")
+    if state == "Washington":
+        state = "WA"
+    return city, state
+
+
 def _golf_records_from_overpass(elements: Iterable[dict]) -> list[dict]:
     records = []
+    reverse_cache: dict[tuple[float, float], tuple[str | None, str | None]] = {}
     for element in elements:
         tags = element.get("tags") or {}
         name = (tags.get("name") or "").strip()
@@ -89,7 +122,19 @@ def _golf_records_from_overpass(elements: Iterable[dict]) -> list[dict]:
         if latitude is None or longitude is None:
             continue
         city = tags.get("addr:city") or tags.get("is_in:city") or tags.get("addr:county")
-        region = "WA" if not city else "{}, WA".format(city)
+        state = tags.get("addr:state") or "WA"
+        if not city:
+            cache_key = (round(latitude, 3), round(longitude, 3))
+            if cache_key not in reverse_cache:
+                try:
+                    reverse_cache[cache_key] = _reverse_city_state(latitude, longitude)
+                    time.sleep(REVERSE_GEOCODE_PAUSE_SECONDS)
+                except Exception:
+                    reverse_cache[cache_key] = (None, state)
+            reverse_city, reverse_state = reverse_cache[cache_key]
+            city = reverse_city or city
+            state = reverse_state or state
+        region = state if not city else "{}, {}".format(city, state)
         records.append(
             {
                 "input_name": name,
@@ -100,6 +145,8 @@ def _golf_records_from_overpass(elements: Iterable[dict]) -> list[dict]:
                 "longitude": longitude,
                 "country": "US",
                 "region": region,
+                "city": city,
+                "state": state,
                 "timezone": "America/Los_Angeles",
                 "geocoding_provider": "openstreetmap_overpass",
                 "provider_place_id": "osm:{}:{}".format(element.get("type"), element.get("id")),

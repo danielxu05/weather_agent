@@ -53,6 +53,8 @@ def geocode_place(place: str, allow_external: bool = True) -> dict:
                 "longitude": best.get("longitude"),
                 "timezone": best.get("timezone", "UTC"),
                 "admin1": best.get("admin1"),
+                "city": best.get("name"),
+                "state": best.get("admin1"),
                 "elevation_m": best.get("elevation"),
                 "terrain": "general",
                 "resolver": "open_meteo_geocoding",
