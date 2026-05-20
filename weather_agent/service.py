@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import re
 from typing import Dict, List, Optional
 
 from .activity import ACTIVITY_PROFILES, build_action_plan, choose_requested_window, normalize_activity
+from .cache import find_or_create_destination, get_cached_weather, store_weather_cache, timed_event
 from .forecast import aggregate_weather
 from .geocode import geocode_place
 from .locations import list_known_locations
 from .recommendation import generate_recommendation
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 WEEKDAYS = {
@@ -37,7 +42,7 @@ def parse_target_datetime(value: str, now: Optional[datetime.datetime] = None) -
 
     text = value.strip().lower()
     try:
-        return datetime.datetime.fromisoformat(text)
+        return datetime.datetime.fromisoformat(text).replace(tzinfo=None)
     except ValueError:
         pass
 
@@ -130,15 +135,45 @@ def _score_location_match(location: dict, activity_key: str) -> Optional[str]:
     return None
 
 
+def _forecast_range(target_time: datetime.datetime) -> tuple[str, str, datetime.datetime, datetime.datetime]:
+    start_date = target_time.date() - datetime.timedelta(days=1)
+    end_date = target_time.date() + datetime.timedelta(days=1)
+    return (
+        start_date.isoformat(),
+        end_date.isoformat(),
+        datetime.datetime.combine(start_date, datetime.time.min),
+        datetime.datetime.combine(end_date, datetime.time.max),
+    )
+
+
+def _resolve_destination(location_query: str) -> tuple[dict, bool]:
+    return find_or_create_destination(location_query, geocode_place)
+
+
+def _aggregate_weather_with_cache(location: dict, target_time: datetime.datetime) -> dict:
+    start, end, forecast_start, forecast_end = _forecast_range(target_time)
+    cached = get_cached_weather(location.get("id"), "open-meteo", forecast_start)
+    if cached:
+        LOGGER.info("weather_cache_hit", extra={"destination": location.get("name")})
+        return cached
+
+    LOGGER.info("weather_cache_miss", extra={"destination": location.get("name")})
+    finish_provider = timed_event("weather_provider_request", destination=location.get("name"), provider="open-meteo")
+    weather = aggregate_weather(location, start, end)
+    finish_provider()
+    weather.setdefault("sources", {})
+    weather["sources"]["cached"] = False
+    store_weather_cache(location.get("id"), "open-meteo", forecast_start, forecast_end, weather)
+    return weather
+
+
 def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4) -> dict:
+    finish_request = timed_event("forecast_request", destination=location_query, activityType=activity_text)
     activity_key = normalize_activity(activity_text)
     profile = ACTIVITY_PROFILES[activity_key]
     target_time = parse_target_datetime(target_time_text)
-    location = geocode_place(location_query)
-
-    start = (target_time.date() - datetime.timedelta(days=1)).isoformat()
-    end = (target_time.date() + datetime.timedelta(days=1)).isoformat()
-    weather = aggregate_weather(location, start, end)
+    location, destination_cached = _resolve_destination(location_query)
+    weather = _aggregate_weather_with_cache(location, target_time)
 
     best = choose_requested_window(weather["hourly"], profile, target_time, window_hours=window_hours)
     selected = dict(best["point"])
@@ -155,9 +190,10 @@ def plan_activity(location_query: str, target_time_text: str, activity_text: str
     recommendation = generate_recommendation(profile, location, selected, best["rating"], risks, weather.get("alerts"))
     action_plan = build_action_plan(profile, selected, best["rating"], risks, best["best_window"])
 
-    return {
+    response = {
         "activity": activity_key,
         "location": {
+            "id": location.get("id"),
             "name": location.get("name"),
             "admin1": location.get("admin1"),
             "country": location.get("country"),
@@ -179,6 +215,40 @@ def plan_activity(location_query: str, target_time_text: str, activity_text: str
         "timeline": _serialize_timeline(weather["hourly"], selected["time"], window_hours),
         "component_scores": best["rating"]["component_scores"],
         "sources": weather["sources"],
+    }
+    finish_request(cacheHit=bool(weather.get("sources", {}).get("cached")), destinationCacheHit=destination_cached)
+    return response
+
+
+def forecast_api_response(destination: str, activity_type: str, start_time: str, end_time: Optional[str] = None) -> dict:
+    window_hours = 4
+    if end_time:
+        requested_start = parse_target_datetime(start_time).replace(tzinfo=None)
+        requested_end = parse_target_datetime(end_time).replace(tzinfo=None)
+        window_hours = max(1, min(12, int((requested_end - requested_start).total_seconds() // 3600) or 1))
+    result = plan_activity(destination, start_time, activity_type, window_hours=window_hours)
+
+    location = result["location"]
+    cached = bool(result.get("sources", {}).get("cached"))
+    return {
+        "destination": {
+            "id": location.get("id"),
+            "displayName": location.get("name"),
+            "latitude": location.get("latitude"),
+            "longitude": location.get("longitude"),
+            "timezone": location.get("timezone"),
+        },
+        "forecast": {
+            "source": result.get("sources", {}).get("forecast", "open-meteo"),
+            "cached": cached,
+            "updatedAt": result.get("sources", {}).get("cache_updated_at"),
+        },
+        "risk": {
+            "activityType": result["activity"],
+            "riskScore": result["score"],
+            "riskLevel": result["decision"],
+            "recommendation": result["recommendation"],
+        },
     }
 
 

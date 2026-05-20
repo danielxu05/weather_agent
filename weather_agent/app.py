@@ -7,7 +7,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .locations import list_known_locations
-from .service import plan_activity, score_location_heatmap
+from .service import forecast_api_response, plan_activity, score_location_heatmap
 
 
 class ActivityPlanRequest(BaseModel):
@@ -23,6 +23,13 @@ class HeatmapRequest(BaseModel):
     window_hours: Optional[int] = Field(4, ge=1, le=12)
 
 
+class ForecastRequest(BaseModel):
+    destination: str = Field(..., min_length=1, example="Yosemite National Park")
+    activityType: str = Field(..., min_length=1, example="hiking")
+    startTime: str = Field(..., min_length=1, example="2026-05-23T08:00:00-07:00")
+    endTime: Optional[str] = Field(None, example="2026-05-23T14:00:00-07:00")
+
+
 app = FastAPI(
     title="Outdoor Weather Agent MVP",
     description="Decision-focused outdoor weather recommendations for Seattle-area hiking and golf.",
@@ -31,8 +38,9 @@ app = FastAPI(
 
 
 @app.get("/", response_class=HTMLResponse)
-def homepage() -> str:
-    return """
+def homepage() -> HTMLResponse:
+    return HTMLResponse(
+        content="""
 <!doctype html>
 <html lang="en">
 <head>
@@ -69,7 +77,7 @@ def homepage() -> str:
     main {
       width: min(1180px, calc(100% - 32px));
       margin: 0 auto;
-      padding: 36px 0 48px;
+      padding: 28px 0 48px;
     }
     header {
       display: flex;
@@ -82,6 +90,20 @@ def homepage() -> str:
       margin: 0 0 8px;
       font-size: clamp(2rem, 5vw, 4.25rem);
       line-height: 1;
+      letter-spacing: 0;
+    }
+    .release-pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 28px;
+      margin-bottom: 12px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--state-soft);
+      color: var(--state);
+      font-size: 0.78rem;
+      font-weight: 800;
       letter-spacing: 0;
     }
     h2, h3 {
@@ -142,7 +164,7 @@ def homepage() -> str:
     }
     .top-grid {
       display: grid;
-      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+      grid-template-columns: minmax(0, 1.618fr) minmax(320px, 1fr);
       gap: 16px;
     }
     .panel {
@@ -153,17 +175,32 @@ def homepage() -> str:
       box-shadow: 0 1px 0 rgb(23 33 27 / 4%);
     }
     .hero-panel {
+      position: relative;
       padding: 22px;
-      min-height: 238px;
+      min-height: 190px;
       display: grid;
       align-content: space-between;
       gap: 18px;
     }
     .decision-row {
-      display: flex;
-      justify-content: space-between;
-      gap: 18px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas:
+        "copy score"
+        "meta meta";
+      gap: 14px 18px;
       align-items: start;
+    }
+    .decision-copy {
+      grid-area: copy;
+    }
+    .decision-meta {
+      grid-area: meta;
+    }
+    .score-ring-wrap {
+      grid-area: score;
+      display: flex;
+      justify-content: flex-end;
     }
     .decision {
       font-size: clamp(2.75rem, 8vw, 6rem);
@@ -189,6 +226,42 @@ def homepage() -> str:
       background: white;
       font-weight: 850;
       font-size: 1.45rem;
+    }
+    .hero-meta {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 0;
+    }
+    .meta-card {
+      min-height: 58px;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgb(255 255 255 / 72%);
+      color: var(--muted);
+      font-size: 0.76rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      display: grid;
+      align-content: center;
+      gap: 5px;
+    }
+    .meta-label {
+      color: var(--muted);
+      font-size: 0.76rem;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+    .meta-card strong {
+      color: var(--ink);
+      font-size: clamp(0.95rem, 1.4vw, 1.16rem);
+      line-height: 1.1;
+      text-transform: none;
+      overflow-wrap: anywhere;
+    }
+    .window-meta {
+      margin-top: 0;
     }
     .metric-grid {
       display: grid;
@@ -235,6 +308,9 @@ def homepage() -> str:
     .panel-body {
       padding: 18px;
     }
+    .conditions-panel {
+      margin-top: 16px;
+    }
     .action-primary {
       margin: 0 0 14px;
       padding: 12px 14px;
@@ -265,7 +341,28 @@ def homepage() -> str:
       position: relative;
       padding-left: 22px;
     }
-    .action-block li::before,
+    .action-block li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0.38em;
+      width: 12px;
+      height: 12px;
+      border: 2px solid var(--state);
+      border-radius: 4px;
+      background: white;
+    }
+    .action-block li::after {
+      content: "";
+      position: absolute;
+      left: 4px;
+      top: 0.48em;
+      width: 4px;
+      height: 8px;
+      border: solid var(--state);
+      border-width: 0 2px 2px 0;
+      transform: rotate(45deg);
+    }
     #risks li::before {
       content: "";
       position: absolute;
@@ -303,9 +400,8 @@ def homepage() -> str:
     }
     .weather-strip {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(7, minmax(0, 1fr));
       gap: 8px;
-      margin-top: 14px;
     }
     .weather-cell {
       min-height: 78px;
@@ -345,6 +441,9 @@ def homepage() -> str:
     .timeline-panel {
       margin-top: 16px;
     }
+    .analysis-grid .timeline-panel {
+      margin-top: 0;
+    }
     .chart-wrap {
       position: relative;
       height: 280px;
@@ -381,6 +480,26 @@ def homepage() -> str:
       color: var(--muted);
       font-weight: 650;
     }
+    .trend-popover {
+      position: fixed;
+      z-index: 1200;
+      width: min(560px, calc(100vw - 32px));
+      display: none;
+      box-shadow: 0 22px 60px rgb(23 33 27 / 18%);
+    }
+    .trend-popover.is-open {
+      display: block;
+    }
+    .trend-popover .panel-title {
+      padding: 12px 14px;
+    }
+    .trend-popover .panel-title h2 {
+      font-size: 1rem;
+    }
+    .trend-popover .chart-wrap {
+      height: 230px;
+      padding: 12px;
+    }
     .chart-legend {
       display: flex;
       flex-wrap: wrap;
@@ -410,7 +529,13 @@ def homepage() -> str:
     }
     .lower-grid {
       display: grid;
-      grid-template-columns: minmax(320px, 0.72fr) minmax(0, 1.28fr);
+      grid-template-columns: minmax(360px, 0.95fr) minmax(420px, 1.05fr);
+      gap: 16px;
+      margin-top: 16px;
+    }
+    .analysis-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
       gap: 16px;
       margin-top: 16px;
     }
@@ -552,16 +677,23 @@ def homepage() -> str:
     .muted { color: var(--muted); }
     .leaflet-popup-content { font: 13px/1.4 system-ui, sans-serif; }
     @media (max-width: 900px) {
-      header, .top-grid, .lower-grid { grid-template-columns: 1fr; display: grid; }
+      header, .top-grid, .lower-grid, .analysis-grid { grid-template-columns: 1fr; display: grid; }
       form { grid-template-columns: 1fr 1fr; }
       .metric-grid, .weather-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .hero-meta { grid-template-columns: 1fr; }
       .bar-row { grid-template-columns: 110px minmax(0, 1fr) 40px; }
     }
     @media (max-width: 560px) {
       main { width: min(100% - 24px, 1180px); padding-top: 24px; }
       form, .metric-grid, .weather-strip { grid-template-columns: 1fr; }
-      .decision-row { display: grid; }
-      .score-ring { width: 112px; }
+      .decision-row {
+        grid-template-columns: 1fr;
+        grid-template-areas:
+          "copy"
+          "score"
+          "meta";
+      }
+      .score-ring-wrap { justify-content: flex-start; }
       #map { height: 360px; }
     }
   </style>
@@ -570,7 +702,8 @@ def homepage() -> str:
   <main>
     <header>
       <div>
-        <h1>Outdoor Weather Agent</h1>
+        <div class="release-pill">Premium Decision Dashboard</div>
+        <h1>Outdoor Decision Cockpit</h1>
         <p>Decision-focused planning for Seattle-area hikes and tee times, with score drivers and a location heatmap.</p>
       </div>
     </header>
@@ -603,17 +736,18 @@ def homepage() -> str:
       <div class="top-grid">
         <article class="panel hero-panel">
           <div class="decision-row">
-            <div>
+            <div class="decision-copy">
               <div id="decision" class="decision"></div>
               <p id="summary"></p>
             </div>
-            <div id="scoreRing" class="score-ring" style="--score-deg: 0deg;"><span id="score">0</span></div>
-          </div>
-          <div class="metric-grid">
-            <div class="metric trend-trigger" data-trend="temperature" tabindex="0"><span>Temperature</span><strong id="metricTemp">--</strong></div>
-            <div class="metric trend-trigger" data-trend="rain" tabindex="0"><span>Rain</span><strong id="metricRain">--</strong></div>
-            <div class="metric trend-trigger" data-trend="wind" tabindex="0"><span>Wind</span><strong id="metricWind">--</strong></div>
-            <div class="metric trend-trigger" data-trend="gusts" tabindex="0"><span>Gusts</span><strong id="metricGusts">--</strong></div>
+            <div class="score-ring-wrap">
+              <div id="scoreRing" class="score-ring" style="--score-deg: 0deg;"><span id="score">0</span></div>
+            </div>
+            <div class="hero-meta decision-meta">
+              <div class="meta-card"><span class="meta-label">Location</span><strong id="heroLocation">--</strong></div>
+              <div class="meta-card"><span class="meta-label">Start</span><strong id="selectedTime">--</strong></div>
+              <div class="meta-card window-meta"><span class="meta-label">Window</span><strong id="bestWindow">--</strong></div>
+            </div>
           </div>
         </article>
 
@@ -624,34 +758,25 @@ def homepage() -> str:
           </div>
           <div class="panel-body">
             <div id="componentBars" class="bars"></div>
-            <div class="weather-strip">
-              <div class="weather-cell"><span>Selected</span><strong id="selectedTime">--</strong></div>
-              <div class="weather-cell"><span>Window</span><strong id="bestWindow">--</strong></div>
-              <div class="weather-cell"><span>Visibility</span><strong id="metricVisibility">--</strong></div>
-              <div class="weather-cell"><span>Cloud</span><strong id="metricCloud">--</strong></div>
-              <div class="weather-cell trend-trigger" data-trend="uv" tabindex="0"><span>UV Index</span><strong id="metricUv">--</strong></div>
-            </div>
           </div>
         </article>
       </div>
 
-      <article class="panel timeline-panel">
+      <article class="panel conditions-panel">
         <div class="panel-title">
-          <div>
-            <h2>Window Trend</h2>
-            <small id="timelineSummary">Hover a metric card to isolate that trend</small>
-          </div>
-          <div class="chart-legend">
-            <span><i class="legend-line" style="--color:#a12828"></i>Temp</span>
-            <span><i class="legend-line" style="--color:#1f7a4d"></i>Wind</span>
-            <span><i class="legend-line" style="--color:#bc7a00"></i>Gusts</span>
-            <span><i class="legend-line" style="--color:#6d5bd0"></i>UV</span>
-            <span><i class="legend-bar"></i>Rain</span>
-          </div>
+          <h2>Current Conditions</h2>
+          <small>Hover a metric to isolate the trend</small>
         </div>
-        <div class="panel-body chart-wrap">
-          <canvas id="timelineChart" width="1000" height="280"></canvas>
-          <div id="timelineTooltip" class="chart-tooltip"></div>
+        <div class="panel-body">
+          <div class="weather-strip">
+            <div class="weather-cell trend-trigger" data-trend="temperature" tabindex="0"><span>Temperature</span><strong id="metricTemp">--</strong></div>
+            <div class="weather-cell trend-trigger" data-trend="rain" tabindex="0"><span>Rain</span><strong id="metricRain">--</strong></div>
+            <div class="weather-cell trend-trigger" data-trend="wind" tabindex="0"><span>Wind</span><strong id="metricWind">--</strong></div>
+            <div class="weather-cell trend-trigger" data-trend="gusts" tabindex="0"><span>Gusts</span><strong id="metricGusts">--</strong></div>
+            <div class="weather-cell"><span>Visibility</span><strong id="metricVisibility">--</strong></div>
+            <div class="weather-cell"><span>Cloud</span><strong id="metricCloud">--</strong></div>
+            <div class="weather-cell trend-trigger" data-trend="uv" tabindex="0"><span>UV Index</span><strong id="metricUv">--</strong></div>
+          </div>
         </div>
       </article>
 
@@ -702,6 +827,26 @@ def homepage() -> str:
         </article>
       </div>
     </section>
+
+    <div id="trendPopover" class="panel trend-popover" role="dialog" aria-hidden="true">
+      <div class="panel-title">
+        <div>
+          <h2 id="trendPopoverTitle">Window Trend</h2>
+          <small id="timelineSummary">Hover a metric card to preview its trend</small>
+        </div>
+        <div class="chart-legend">
+          <span><i class="legend-line" style="--color:#a12828"></i>Temp</span>
+          <span><i class="legend-line" style="--color:#1f7a4d"></i>Wind</span>
+          <span><i class="legend-line" style="--color:#bc7a00"></i>Gusts</span>
+          <span><i class="legend-line" style="--color:#6d5bd0"></i>UV</span>
+          <span><i class="legend-bar"></i>Rain</span>
+        </div>
+      </div>
+      <div class="panel-body chart-wrap">
+        <canvas id="timelineChart" width="1000" height="230"></canvas>
+        <div id="timelineTooltip" class="chart-tooltip"></div>
+      </div>
+    </div>
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -714,8 +859,8 @@ def homepage() -> str:
     let markerLayer;
     let pinLayer;
     let timelineState = null;
+    let timelinePoints = [];
     let activeTrendMetric = null;
-    let lockedTrendMetric = null;
     let timelineSummaryText = "Hover a metric card to isolate that trend";
 
     form.addEventListener("submit", async (event) => {
@@ -735,9 +880,11 @@ def homepage() -> str:
         ]);
         renderPlan(planResponse);
         renderHeatmap(heatmapResponse, planResponse.location);
+        timelinePoints = planResponse.timeline || [];
+        timelineState = null;
+        hideTrendPopover();
         dashboard.style.display = "grid";
         setTimeout(() => {
-          renderTimeline(planResponse.timeline || [], null, activeTrendMetric);
           map && map.invalidateSize();
         }, 50);
       } catch (err) {
@@ -769,7 +916,8 @@ def homepage() -> str:
       document.querySelector("#decision").textContent = payload.decision;
       document.querySelector("#score").textContent = `${score}`;
       document.querySelector("#scoreRing").style.setProperty("--score-deg", `${score * 3.6}deg`);
-      document.querySelector("#summary").textContent = `${payload.location.name} | ${payload.activity} | ${payload.best_window}`;
+      document.querySelector("#summary").textContent = `${payload.activity} readiness for the selected window`;
+      document.querySelector("#heroLocation").textContent = payload.location.name;
       document.querySelector("#recommendation").textContent = payload.recommendation;
       document.querySelector("#metricTemp").textContent = `${fmt(weather.temperature_c, 1)} C`;
       document.querySelector("#metricRain").textContent = `${fmt(weather.precipitation_mm, 2)} mm/h`;
@@ -781,7 +929,7 @@ def homepage() -> str:
       document.querySelector("#selectedTime").textContent = shortTime(payload.selected_time);
       document.querySelector("#bestWindow").textContent = payload.best_window;
       document.querySelector("#componentLabel").textContent = `${payload.activity} scoring`;
-      timelineSummaryText = `${payload.timeline.length} hourly points during ${payload.best_window}. Hover a metric card to isolate it.`;
+      timelineSummaryText = `${payload.timeline.length} hourly points during ${payload.best_window}`;
       document.querySelector("#timelineSummary").textContent = timelineSummaryText;
       renderActionPlan(payload.action_plan);
 
@@ -842,35 +990,59 @@ def homepage() -> str:
       uv: "UV Index",
     };
     document.querySelectorAll(".trend-trigger").forEach((card) => {
-      card.addEventListener("mouseenter", () => setActiveTrend(card.dataset.trend, false));
-      card.addEventListener("focus", () => setActiveTrend(card.dataset.trend, false));
-      card.addEventListener("mouseleave", () => {
-        if (!lockedTrendMetric) setActiveTrend(null, false);
-      });
-      card.addEventListener("blur", () => {
-        if (!lockedTrendMetric) setActiveTrend(null, false);
-      });
-      card.addEventListener("click", () => {
-        lockedTrendMetric = lockedTrendMetric === card.dataset.trend ? null : card.dataset.trend;
-        setActiveTrend(lockedTrendMetric, true);
-      });
+      card.addEventListener("mouseenter", () => showTrendPopover(card));
+      card.addEventListener("focus", () => showTrendPopover(card));
+      card.addEventListener("mouseleave", hideTrendPopover);
+      card.addEventListener("blur", hideTrendPopover);
     });
 
-    function setActiveTrend(metric, locked) {
+    function showTrendPopover(card) {
+      const metric = card.dataset.trend;
+      const popover = document.querySelector("#trendPopover");
+      popover.classList.add("is-open");
+      popover.setAttribute("aria-hidden", "false");
+      positionTrendPopover(card, popover);
+      document.querySelector("#trendPopoverTitle").textContent = `${trendLabels[metric]} Trend`;
+      setActiveTrend(metric);
+    }
+
+    function hideTrendPopover() {
+      activeTrendMetric = null;
+      timelineState = null;
+      document.querySelectorAll(".trend-trigger").forEach((card) => {
+        card.classList.remove("is-active");
+      });
+      const popover = document.querySelector("#trendPopover");
+      popover.classList.remove("is-open");
+      popover.setAttribute("aria-hidden", "true");
+      document.querySelector("#timelineTooltip").style.display = "none";
+    }
+
+    function positionTrendPopover(card, popover) {
+      const rect = card.getBoundingClientRect();
+      const width = Math.min(560, window.innerWidth - 32);
+      const height = 330;
+      const preferredLeft = rect.left + rect.width / 2 - width / 2;
+      const left = Math.min(Math.max(16, preferredLeft), window.innerWidth - width - 16);
+      const below = rect.bottom + 12;
+      const above = rect.top - height - 12;
+      const top = below + height < window.innerHeight ? below : Math.max(16, above);
+      popover.style.left = `${left}px`;
+      popover.style.top = `${top}px`;
+    }
+
+    function setActiveTrend(metric) {
       activeTrendMetric = metric;
       document.querySelectorAll(".trend-trigger").forEach((card) => {
         card.classList.toggle("is-active", Boolean(metric) && card.dataset.trend === metric);
-        card.classList.toggle("is-locked", Boolean(lockedTrendMetric) && card.dataset.trend === lockedTrendMetric);
       });
-      if (timelineState) {
-        renderTimeline(timelineState.points, null, activeTrendMetric);
-      }
       const summary = document.querySelector("#timelineSummary");
       if (metric) {
-        summary.textContent = locked ? `Pinned ${trendLabels[metric]} trend. Click it again to restore all metrics.` : `Showing ${trendLabels[metric]} trend. Move off the card to restore all metrics.`;
+        summary.textContent = `${timelineSummaryText}.`;
       } else {
         summary.textContent = timelineSummaryText;
       }
+      renderTimeline(timelinePoints, null, activeTrendMetric);
     }
 
     function applyDecisionTheme(decision) {
@@ -917,14 +1089,22 @@ def homepage() -> str:
       const uvs = points.map((p) => Number(p.uv_index || 0));
       const rains = points.map((p) => Number(p.precipitation_mm || 0));
       const scaledUvs = uvs.map((value) => value * 4);
-      const leftMin = Math.floor(Math.min(...temps, ...winds, ...gusts, ...scaledUvs, 0) / 5) * 5;
-      const leftMax = Math.ceil(Math.max(...temps, ...winds, ...gusts, ...scaledUvs, 5) / 5) * 5;
       const rainMax = Math.max(...rains, 0.2);
+      let leftMin = Math.floor(Math.min(...temps, ...winds, ...gusts, ...scaledUvs, 0) / 5) * 5;
+      let leftMax = Math.ceil(Math.max(...temps, ...winds, ...gusts, ...scaledUvs, 5) / 5) * 5;
+
+      if (activeMetric) {
+        const axis = metricAxis(activeMetric, { temps, winds, gusts, uvs, rains });
+        leftMin = axis.min;
+        leftMax = axis.max;
+      }
       timelineState = { points, pad, plotW, plotH, leftMin, leftMax, rainMax, width, height, activeMetric };
 
       drawGrid(ctx, pad, plotW, plotH, leftMin, leftMax, width);
-      if (!activeMetric || activeMetric === "rain") {
-        drawRainBars(ctx, points, rains, rainMax, pad, plotW, plotH);
+      if (!activeMetric) {
+        drawRainBars(ctx, points, rains, rainMax, pad, plotW, plotH, 0.45);
+      } else if (activeMetric === "rain") {
+        drawRainBars(ctx, points, rains, leftMax, pad, plotW, plotH, 0.88);
       }
       if (!activeMetric || activeMetric === "temperature") {
         drawLine(ctx, points, temps, "#a12828", pad, plotW, plotH, leftMin, leftMax);
@@ -935,13 +1115,49 @@ def homepage() -> str:
       if (!activeMetric || activeMetric === "gusts") {
         drawLine(ctx, points, gusts, "#bc7a00", pad, plotW, plotH, leftMin, leftMax);
       }
-      if (!activeMetric || activeMetric === "uv") {
+      if (!activeMetric) {
         drawLine(ctx, points, scaledUvs, "#6d5bd0", pad, plotW, plotH, leftMin, leftMax);
+      } else if (activeMetric === "uv") {
+        drawLine(ctx, points, uvs, "#6d5bd0", pad, plotW, plotH, leftMin, leftMax);
       }
       drawXAxis(ctx, points, pad, plotW, height);
       if (hoverIndex !== null) {
         drawHover(ctx, timelineState, hoverIndex);
       }
+    }
+
+    function metricAxis(metric, values) {
+      const series = {
+        temperature: values.temps,
+        rain: values.rains,
+        wind: values.winds,
+        gusts: values.gusts,
+        uv: values.uvs,
+      }[metric] || [];
+      const maxValue = series.length ? Math.max(...series) : 0;
+      const minValue = series.length ? Math.min(...series) : 0;
+      if (metric === "temperature") {
+        return {
+          min: Math.floor(minValue - 1),
+          max: Math.ceil(maxValue + 1),
+        };
+      }
+      if (metric === "uv") {
+        return {
+          min: 0,
+          max: Math.max(2, Math.ceil(maxValue + 0.5)),
+        };
+      }
+      if (metric === "rain") {
+        return {
+          min: 0,
+          max: Math.max(0.2, Math.ceil((maxValue + 0.05) * 10) / 10),
+        };
+      }
+      return {
+        min: 0,
+        max: Math.max(5, Math.ceil((maxValue + 1) / 5) * 5),
+      };
     }
 
     function drawGrid(ctx, pad, plotW, plotH, min, max, width) {
@@ -955,17 +1171,21 @@ def homepage() -> str:
         ctx.moveTo(pad.left, y);
         ctx.lineTo(width - pad.right, y);
         ctx.stroke();
-        const value = Math.round(max - ((max - min) * i) / 4);
-        ctx.fillText(String(value), 10, y + 4);
+        const value = max - ((max - min) * i) / 4;
+        ctx.fillText(formatAxisValue(value), 10, y + 4);
       }
     }
 
-    function drawRainBars(ctx, points, values, max, pad, plotW, plotH) {
+    function formatAxisValue(value) {
+      return Math.abs(value) < 10 && value % 1 !== 0 ? value.toFixed(1) : String(Math.round(value));
+    }
+
+    function drawRainBars(ctx, points, values, max, pad, plotW, plotH, heightRatio = 0.45) {
       const barW = Math.max(8, plotW / Math.max(points.length, 1) * 0.42);
       ctx.fillStyle = "rgba(40, 105, 143, 0.62)";
       values.forEach((value, index) => {
         const x = xFor(index, points.length, pad, plotW) - barW / 2;
-        const h = (value / max) * (plotH * 0.45);
+        const h = (value / max) * (plotH * heightRatio);
         ctx.fillRect(x, pad.top + plotH - h, barW, h);
       });
     }
@@ -1226,7 +1446,12 @@ def homepage() -> str:
   </script>
 </body>
 </html>
-"""
+""",
+        headers={
+            "Cache-Control": "no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
 
 
 @app.get("/health")
@@ -1250,8 +1475,23 @@ def plan(request: ActivityPlanRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Unable to build weather recommendation: {}".format(exc))
+    except Exception:
+        raise HTTPException(status_code=502, detail="Weather data is temporarily unavailable. Please try again later.")
+
+
+@app.post("/api/forecast")
+def api_forecast(request: ForecastRequest) -> dict:
+    try:
+        return forecast_api_response(
+            destination=request.destination,
+            activity_type=request.activityType,
+            start_time=request.startTime,
+            end_time=request.endTime,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Weather data is temporarily unavailable. Please try again later.")
 
 
 @app.post("/heatmap")
@@ -1264,5 +1504,5 @@ def heatmap(request: HeatmapRequest) -> dict:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Unable to build heatmap: {}".format(exc))
+    except Exception:
+        raise HTTPException(status_code=502, detail="Weather data is temporarily unavailable. Please try again later.")
