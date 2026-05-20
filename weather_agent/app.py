@@ -722,7 +722,7 @@ def homepage() -> HTMLResponse:
       </label>
       <label>
         What time?
-        <input name="time" value="2026-05-17 4:00 PM" autocomplete="off" />
+        <input name="time" autocomplete="off" />
       </label>
       <label>
         Hours
@@ -862,6 +862,8 @@ def homepage() -> HTMLResponse:
     let timelinePoints = [];
     let activeTrendMetric = null;
     let timelineSummaryText = "Hover a metric card to isolate that trend";
+
+    form.elements.time.value = formatDefaultTime(new Date());
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -1438,6 +1440,17 @@ def homepage() -> HTMLResponse:
 
     function shortTime(value) {
       return new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    }
+
+    function formatDefaultTime(date) {
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, "0");
+      const day = String(date.getDate()).padStart(2, "0");
+      let hours = date.getHours();
+      const minutes = String(date.getMinutes()).padStart(2, "0");
+      const suffix = hours >= 12 ? "PM" : "AM";
+      hours = hours % 12 || 12;
+      return `${year}-${month}-${day} ${hours}:${minutes} ${suffix}`;
     }
 
     function labelize(value) {
