@@ -862,39 +862,57 @@ def homepage() -> HTMLResponse:
     let timelinePoints = [];
     let activeTrendMetric = null;
     let timelineSummaryText = "Hover a metric card to isolate that trend";
+    let requestSeq = 0;
 
     form.elements.time.value = formatDefaultTime(new Date());
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const requestId = ++requestSeq;
       error.style.display = "none";
-      dashboard.style.display = "none";
+      resetDashboardLoading();
+      dashboard.style.display = "grid";
       button.disabled = true;
       button.textContent = "Checking";
 
       const data = Object.fromEntries(new FormData(form).entries());
       data.window_hours = Number(data.window_hours || 4);
 
+      const heatmapPromise = fetchJson("/heatmap", { activity: data.activity, time: data.time, window_hours: data.window_hours })
+        .then((payload) => ({ payload }))
+        .catch((err) => ({ err }));
       try {
-        const [planResponse, heatmapResponse] = await Promise.all([
-          fetchJson("/plan", data),
-          fetchJson("/heatmap", { activity: data.activity, time: data.time, window_hours: data.window_hours }),
-        ]);
+        const planResponse = await fetchJson("/plan", data);
+        if (requestId !== requestSeq) return;
         renderPlan(planResponse);
-        renderHeatmap(heatmapResponse, planResponse.location);
         timelinePoints = planResponse.timeline || [];
         timelineState = null;
         hideTrendPopover();
-        dashboard.style.display = "grid";
         setTimeout(() => {
           map && map.invalidateSize();
         }, 50);
-      } catch (err) {
-        error.textContent = err.message;
-        error.style.display = "block";
-      } finally {
         button.disabled = false;
         button.textContent = "Check";
+
+        try {
+          const heatmapResult = await heatmapPromise;
+          if (requestId !== requestSeq) return;
+          if (heatmapResult.err) throw heatmapResult.err;
+          renderHeatmap(heatmapResult.payload, planResponse.location);
+        } catch (heatmapErr) {
+          if (requestId !== requestSeq) return;
+          renderHeatmapError(heatmapErr);
+        }
+      } catch (err) {
+        if (requestId !== requestSeq) return;
+        error.textContent = err.message;
+        error.style.display = "block";
+        dashboard.style.display = "none";
+      } finally {
+        if (requestId === requestSeq) {
+          button.disabled = false;
+          button.textContent = "Check";
+        }
       }
     });
 
@@ -909,6 +927,32 @@ def homepage() -> HTMLResponse:
         throw new Error(payload.detail || "Request failed.");
       }
       return payload;
+    }
+
+    function resetDashboardLoading() {
+      applyDecisionTheme("GO");
+      document.querySelector("#decision").textContent = "Checking";
+      document.querySelector("#score").textContent = "0";
+      document.querySelector("#scoreRing").style.setProperty("--score-deg", "0deg");
+      document.querySelector("#summary").textContent = "Fetching forecast and evaluating conditions";
+      document.querySelector("#heroLocation").textContent = form.elements.location.value || "--";
+      document.querySelector("#selectedTime").textContent = form.elements.time.value || "--";
+      document.querySelector("#bestWindow").textContent = "--";
+      document.querySelector("#componentLabel").textContent = "Scoring";
+      ["#metricTemp", "#metricRain", "#metricWind", "#metricGusts", "#metricVisibility", "#metricCloud", "#metricUv"].forEach((selector) => {
+        document.querySelector(selector).textContent = "--";
+      });
+      document.querySelector("#componentBars").innerHTML = `<div class="map-item"><span>Loading score drivers<small>Forecast request in progress</small></span></div>`;
+      document.querySelector("#actionPrimary").textContent = "Building action plan...";
+      fillList("#actionTiming", ["Loading timing guidance."]);
+      fillList("#actionGear", ["Loading gear guidance."]);
+      fillList("#actionRisk", ["Loading risk handling."]);
+      document.querySelector("#recommendation").textContent = "Loading summary...";
+      fillList("#risks", ["Loading risks."]);
+      renderHeatmapLoading();
+      timelinePoints = [];
+      timelineState = null;
+      hideTrendPopover();
     }
 
     function renderPlan(payload) {
@@ -1299,6 +1343,28 @@ def homepage() -> HTMLResponse:
       timelineTooltip.style.left = `${left}px`;
       timelineTooltip.style.top = `${Math.max(12, top)}px`;
       timelineTooltip.style.display = "block";
+    }
+
+    function renderHeatmapLoading() {
+      document.querySelector("#heatmapSummary").textContent = "Loading location heatmap...";
+      const mapList = document.querySelector("#mapList");
+      mapList.replaceChildren();
+      const item = document.createElement("div");
+      item.className = "map-item";
+      item.innerHTML = `<span>Loading nearby locations<small>Heatmap scores are calculated separately</small></span>`;
+      mapList.appendChild(item);
+      if (markerLayer) markerLayer.clearLayers();
+      if (pinLayer) pinLayer.clearLayers();
+    }
+
+    function renderHeatmapError(err) {
+      document.querySelector("#heatmapSummary").textContent = "Heatmap unavailable";
+      const mapList = document.querySelector("#mapList");
+      mapList.replaceChildren();
+      const item = document.createElement("div");
+      item.className = "map-item";
+      item.innerHTML = `<span>Could not load heatmap<small>${err.message || "Try again later"}</small></span>`;
+      mapList.appendChild(item);
     }
 
     function renderHeatmap(payload, selectedLocation) {
