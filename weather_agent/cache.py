@@ -9,6 +9,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, Optional
+from urllib.parse import urlencode
+
+import requests
 
 try:
     import psycopg
@@ -20,6 +23,7 @@ except ImportError:  # pragma: no cover - optional production dependency
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA_PATH = Path(__file__).with_name("migrations").joinpath("001_weather_cache.sql")
+INSFORGE_TIMEOUT_SECONDS = 12
 
 
 def normalize_destination_name(input_name: str) -> str:
@@ -43,7 +47,53 @@ def _database_url() -> Optional[str]:
 
 
 def cache_enabled() -> bool:
-    return bool(_database_url() and psycopg)
+    return bool((_database_url() and psycopg) or _insforge_configured())
+
+
+def _insforge_api_url() -> Optional[str]:
+    return os.getenv("INSFORGE_API_URL") or os.getenv("INSFORGE_BASE_URL")
+
+
+def _insforge_api_key() -> Optional[str]:
+    return os.getenv("INSFORGE_API_KEY") or os.getenv("API_KEY")
+
+
+def _insforge_configured() -> bool:
+    return bool(_insforge_api_url() and _insforge_api_key())
+
+
+def _insforge_headers() -> dict:
+    return {
+        "Authorization": "Bearer {}".format(_insforge_api_key()),
+        "Content-Type": "application/json",
+    }
+
+
+def _insforge_request(method: str, path: str, **kwargs: object) -> dict:
+    base_url = (_insforge_api_url() or "").rstrip("/")
+    response = requests.request(
+        method,
+        "{}{}".format(base_url, path),
+        headers=_insforge_headers(),
+        timeout=INSFORGE_TIMEOUT_SECONDS,
+        **kwargs,
+    )
+    response.raise_for_status()
+    return response.json() if response.content else {}
+
+
+def _records_path(table: str, params: Optional[dict] = None) -> str:
+    query = "?{}".format(urlencode(params)) if params else ""
+    return "/api/database/records/{}{}".format(table, query)
+
+
+def _records_from_payload(payload: object) -> list:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        data = payload.get("data")
+        return data if isinstance(data, list) else []
+    return []
 
 
 @contextmanager
@@ -56,6 +106,9 @@ def db_connection() -> Iterator:
 
 
 def init_cache_schema() -> bool:
+    if _insforge_configured() and not _database_url():
+        LOGGER.info("cache_schema_skipped", extra={"reason": "insforge_rest_schema_managed_by_migration"})
+        return False
     if not cache_enabled():
         LOGGER.info("cache_schema_skipped", extra={"reason": "database_not_configured"})
         return False
@@ -115,6 +168,9 @@ def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) 
     if not cache_enabled():
         return geocode(input_name), False
 
+    if _insforge_configured() and not _database_url():
+        return _find_or_create_destination_insforge(input_name, normalized, geocode)
+
     try:
         init_cache_schema()
         with db_connection() as conn:
@@ -166,6 +222,8 @@ def find_or_create_destination(input_name: str, geocode: Callable[[str], dict]) 
 def get_cached_weather(destination_id: Optional[str], provider: str, forecast_start: datetime.datetime) -> Optional[dict]:
     if not destination_id or not cache_enabled():
         return None
+    if _insforge_configured() and not _database_url():
+        return _get_cached_weather_insforge(destination_id, provider, forecast_start)
     try:
         init_cache_schema()
         with db_connection() as conn:
@@ -205,6 +263,8 @@ def store_weather_cache(
 ) -> bool:
     if not destination_id or not cache_enabled():
         return False
+    if _insforge_configured() and not _database_url():
+        return _store_weather_cache_insforge(destination_id, provider, forecast_start, forecast_end, weather)
     hours_until = (forecast_start - datetime.datetime.now()).total_seconds() / 3600
     ttl = get_forecast_cache_ttl_minutes(hours_until)
     expires_at = datetime.datetime.now() + datetime.timedelta(minutes=ttl)
@@ -231,6 +291,103 @@ def store_weather_cache(
                     ),
                 )
             conn.commit()
+        return True
+    except Exception:
+        LOGGER.exception("weather_cache_write_failure", extra={"destination_id": destination_id})
+        return False
+
+
+def _find_or_create_destination_insforge(input_name: str, normalized: str, geocode: Callable[[str], dict]) -> tuple[dict, bool]:
+    try:
+        params = {
+            "normalized_name": "eq.{}".format(normalized),
+            "order": "updated_at.desc",
+            "limit": "1",
+        }
+        payload = _insforge_request("GET", _records_path("destinations", params))
+        records = _records_from_payload(payload)
+        if records:
+            LOGGER.info("destination_cache_hit", extra={"destination": normalized})
+            return _destination_from_row(records[0]), True
+
+        LOGGER.info("destination_cache_miss", extra={"destination": normalized})
+        location = geocode(input_name)
+        record = {
+            "input_name": input_name,
+            "normalized_name": normalized,
+            "display_name": location.get("name") or input_name,
+            "place_type": location.get("category"),
+            "latitude": location["latitude"],
+            "longitude": location["longitude"],
+            "country": location.get("country"),
+            "region": location.get("admin1"),
+            "timezone": location.get("timezone") or "UTC",
+            "geocoding_provider": location.get("resolver"),
+            "provider_place_id": location.get("provider_place_id"),
+        }
+        _insforge_request(
+            "POST",
+            _records_path("destinations"),
+            data=json.dumps([record], default=_json_default),
+        )
+        created_payload = _insforge_request("GET", _records_path("destinations", params))
+        created = _records_from_payload(created_payload)
+        return _destination_from_row(created[0]) if created else location, False
+    except Exception:
+        LOGGER.exception("destination_cache_failure", extra={"destination": normalized})
+        return geocode(input_name), False
+
+
+def _get_cached_weather_insforge(destination_id: str, provider: str, forecast_start: datetime.datetime) -> Optional[dict]:
+    try:
+        params = {
+            "destination_id": "eq.{}".format(destination_id),
+            "provider": "eq.{}".format(provider),
+            "forecast_start": "eq.{}".format(forecast_start.isoformat()),
+            "expires_at": "gt.{}".format(datetime.datetime.now().isoformat()),
+            "order": "updated_at.desc",
+            "limit": "1",
+        }
+        payload = _insforge_request("GET", _records_path("weather_cache", params))
+        records = _records_from_payload(payload)
+        if not records:
+            return None
+        row = records[0]
+        weather = _restore_weather(row.get("normalized_weather_json") or row["raw_weather_json"])
+        weather.setdefault("sources", {})
+        weather["sources"]["cached"] = True
+        weather["sources"]["cache_updated_at"] = row["updated_at"]
+        return weather
+    except Exception:
+        LOGGER.exception("weather_cache_read_failure", extra={"destination_id": destination_id})
+        return None
+
+
+def _store_weather_cache_insforge(
+    destination_id: str,
+    provider: str,
+    forecast_start: datetime.datetime,
+    forecast_end: datetime.datetime,
+    weather: dict,
+) -> bool:
+    hours_until = (forecast_start - datetime.datetime.now()).total_seconds() / 3600
+    ttl = get_forecast_cache_ttl_minutes(hours_until)
+    expires_at = datetime.datetime.now() + datetime.timedelta(minutes=ttl)
+    record = {
+        "destination_id": destination_id,
+        "provider": provider,
+        "forecast_start": forecast_start.isoformat(),
+        "forecast_end": forecast_end.isoformat(),
+        "raw_weather_json": weather,
+        "normalized_weather_json": weather,
+        "expires_at": expires_at.isoformat(),
+    }
+    try:
+        _insforge_request(
+            "POST",
+            _records_path("weather_cache"),
+            data=json.dumps([record], default=_json_default),
+        )
         return True
     except Exception:
         LOGGER.exception("weather_cache_write_failure", extra={"destination_id": destination_id})
