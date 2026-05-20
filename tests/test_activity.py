@@ -29,6 +29,40 @@ def test_parse_iso_date_with_am_time() -> None:
     assert target == datetime.datetime(2026, 5, 17, 0, 30)
 
 
+def test_parse_slash_date_with_loose_time() -> None:
+    now = datetime.datetime(2026, 5, 16, 12, 0)
+    target = parse_target_datetime("5/17 9", now=now)
+    assert target == datetime.datetime(2026, 5, 17, 9, 0)
+
+
+def test_parse_month_name_with_time() -> None:
+    now = datetime.datetime(2026, 5, 16, 12, 0)
+    target = parse_target_datetime("May 17 at 4pm", now=now)
+    assert target == datetime.datetime(2026, 5, 17, 16, 0)
+
+
+def test_parse_time_only_rolls_forward_if_past() -> None:
+    now = datetime.datetime(2026, 5, 16, 12, 0)
+    target = parse_target_datetime("9am", now=now)
+    assert target == datetime.datetime(2026, 5, 17, 9, 0)
+
+
+def test_parse_weekday_abbreviation() -> None:
+    now = datetime.datetime(2026, 5, 16, 12, 0)
+    target = parse_target_datetime("next sun 7:30am", now=now)
+    assert target == datetime.datetime(2026, 5, 17, 7, 30)
+
+
+def test_parse_time_snaps_to_half_hour() -> None:
+    target = parse_target_datetime("2026-05-17 9:17 AM")
+    assert target == datetime.datetime(2026, 5, 17, 9, 30)
+
+
+def test_parse_time_snaps_up_to_next_hour() -> None:
+    target = parse_target_datetime("2026-05-17 9:50 AM")
+    assert target == datetime.datetime(2026, 5, 17, 10, 0)
+
+
 def test_golf_score_penalizes_wind_and_rain() -> None:
     profile = ACTIVITY_PROFILES["golf"]
     good = {

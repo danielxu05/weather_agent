@@ -20,22 +20,105 @@ LOGGER = logging.getLogger(__name__)
 
 WEEKDAYS = {
     "monday": 0,
+    "mon": 0,
     "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
     "wednesday": 2,
+    "wed": 2,
     "thursday": 3,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
     "friday": 4,
+    "fri": 4,
     "saturday": 5,
+    "sat": 5,
     "sunday": 6,
+    "sun": 6,
 }
 
 DAYPART_HOURS = {
     "morning": 8,
+    "noon": 12,
     "afternoon": 14,
     "evening": 18,
     "night": 20,
+    "tonight": 20,
 }
 
-DATE_WITH_TIME_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})[ t]+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b")
+MONTHS = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+
+DATE_WITH_TIME_RE = re.compile(r"\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ t,]+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b")
+US_DATE_WITH_TIME_RE = re.compile(r"\b(\d{1,2})[-/](\d{1,2})(?:[-/](\d{2,4}))?[ t,]+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b")
+MONTH_DATE_WITH_TIME_RE = re.compile(
+    r"\b("
+    + "|".join(MONTHS)
+    + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"
+)
+TIME_RE = re.compile(r"\b(?:at\s*)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b")
+
+
+def _normalize_year(year: Optional[str], now: datetime.datetime) -> int:
+    if not year:
+        return now.year
+    value = int(year)
+    return 2000 + value if value < 100 else value
+
+
+def _parse_clock(hour_text: str, minute_text: Optional[str], suffix: Optional[str], source: str) -> datetime.time:
+    hour = int(hour_text)
+    minute = int(minute_text or 0)
+    if suffix == "pm" and hour < 12:
+        hour += 12
+    if suffix == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        raise ValueError("Invalid time in '{}'. Use a time like '4:00 PM'.".format(source))
+    return datetime.time(hour=hour, minute=minute)
+
+
+def _snap_to_half_hour(value: datetime.datetime) -> datetime.datetime:
+    minute = value.minute
+    if minute < 15:
+        snapped = value.replace(minute=0, second=0, microsecond=0)
+    elif minute < 45:
+        snapped = value.replace(minute=30, second=0, microsecond=0)
+    else:
+        snapped = value.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1)
+    return snapped
+
+
+def _future_date(month: int, day: int, year: int, now: datetime.datetime) -> datetime.date:
+    target = datetime.date(year, month, day)
+    if target < now.date() and year == now.year:
+        target = datetime.date(year + 1, month, day)
+    return target
 
 
 def parse_target_datetime(value: str, now: Optional[datetime.datetime] = None) -> datetime.datetime:
@@ -43,44 +126,48 @@ def parse_target_datetime(value: str, now: Optional[datetime.datetime] = None) -
         raise ValueError("Target time is required.")
 
     text = value.strip().lower()
+    text = re.sub(r"\s+", " ", text)
+    now = now or datetime.datetime.now()
     try:
-        return datetime.datetime.fromisoformat(text).replace(tzinfo=None)
+        return _snap_to_half_hour(datetime.datetime.fromisoformat(text).replace(tzinfo=None))
     except ValueError:
         pass
 
     date_time_match = DATE_WITH_TIME_RE.search(text)
     if date_time_match:
-        target_date = datetime.date.fromisoformat(date_time_match.group(1))
-        hour = int(date_time_match.group(2))
-        minute = int(date_time_match.group(3) or 0)
-        suffix = date_time_match.group(4)
-        if suffix == "pm" and hour < 12:
-            hour += 12
-        if suffix == "am" and hour == 12:
-            hour = 0
-        if hour > 23 or minute > 59:
-            raise ValueError("Invalid time in '{}'. Use a time like '4:00 PM'.".format(value))
-        return datetime.datetime.combine(target_date, datetime.time(hour=hour, minute=minute))
+        target_date = datetime.date(int(date_time_match.group(1)), int(date_time_match.group(2)), int(date_time_match.group(3)))
+        target_time = _parse_clock(date_time_match.group(4), date_time_match.group(5), date_time_match.group(6), value)
+        return _snap_to_half_hour(datetime.datetime.combine(target_date, target_time))
 
-    now = now or datetime.datetime.now()
+    us_date_match = US_DATE_WITH_TIME_RE.search(text)
+    if us_date_match:
+        year = _normalize_year(us_date_match.group(3), now)
+        target_date = _future_date(int(us_date_match.group(1)), int(us_date_match.group(2)), year, now)
+        target_time = _parse_clock(us_date_match.group(4), us_date_match.group(5), us_date_match.group(6), value)
+        return _snap_to_half_hour(datetime.datetime.combine(target_date, target_time))
+
+    month_date_match = MONTH_DATE_WITH_TIME_RE.search(text)
+    if month_date_match:
+        month = MONTHS[month_date_match.group(1)]
+        year = _normalize_year(month_date_match.group(3), now)
+        target_date = _future_date(month, int(month_date_match.group(2)), year, now)
+        target_time = _parse_clock(month_date_match.group(4), month_date_match.group(5), month_date_match.group(6), value)
+        return _snap_to_half_hour(datetime.datetime.combine(target_date, target_time))
+
     hour = 9
     for daypart, daypart_hour in DAYPART_HOURS.items():
         if daypart in text:
             hour = daypart_hour
             break
 
-    time_match = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", text)
+    time_match = TIME_RE.search(text)
     minute = 0
     if time_match:
-        hour = int(time_match.group(1))
-        minute = int(time_match.group(2) or 0)
-        suffix = time_match.group(3)
-        if suffix == "pm" and hour < 12:
-            hour += 12
-        if suffix == "am" and hour == 12:
-            hour = 0
+        parsed_time = _parse_clock(time_match.group(1), time_match.group(2), time_match.group(3), value)
+        hour = parsed_time.hour
+        minute = parsed_time.minute
 
-    if "tomorrow" in text:
+    if "tomorrow" in text or "tmr" in text:
         target_date = now.date() + datetime.timedelta(days=1)
     elif "today" in text:
         target_date = now.date()
@@ -91,13 +178,19 @@ def parse_target_datetime(value: str, now: Optional[datetime.datetime] = None) -
                 target_weekday = weekday
                 break
         if target_weekday is None:
-            raise ValueError("Use an ISO datetime like '2026-05-17 09:00' or a simple phrase like 'tomorrow morning'.")
+            if time_match:
+                target_date = now.date()
+                candidate = datetime.datetime.combine(target_date, datetime.time(hour=hour, minute=minute))
+                if candidate <= now:
+                    candidate += datetime.timedelta(days=1)
+                return _snap_to_half_hour(candidate)
+            raise ValueError("Use a date/time like '2026-05-17 9am', '5/17 9', or a simple phrase like 'tomorrow morning'.")
         days_ahead = (target_weekday - now.weekday()) % 7
         if days_ahead == 0:
             days_ahead = 7
         target_date = now.date() + datetime.timedelta(days=days_ahead)
 
-    return datetime.datetime.combine(target_date, datetime.time(hour=hour, minute=minute))
+    return _snap_to_half_hour(datetime.datetime.combine(target_date, datetime.time(hour=hour, minute=minute)))
 
 
 def _serialize_point(point: dict) -> dict:

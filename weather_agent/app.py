@@ -94,20 +94,6 @@ def homepage() -> HTMLResponse:
       line-height: 1;
       letter-spacing: 0;
     }
-    .release-pill {
-      display: inline-flex;
-      align-items: center;
-      min-height: 28px;
-      margin-bottom: 12px;
-      padding: 0 10px;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      background: var(--state-soft);
-      color: var(--state);
-      font-size: 0.78rem;
-      font-weight: 800;
-      letter-spacing: 0;
-    }
     h2, h3 {
       margin: 0;
       line-height: 1.15;
@@ -203,6 +189,59 @@ def homepage() -> HTMLResponse:
       font-size: 0.72rem;
       font-weight: 800;
       text-transform: uppercase;
+    }
+    .time-field {
+      position: relative;
+    }
+    .time-control {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 6px;
+    }
+    .time-picker-button {
+      width: auto;
+      min-width: 56px;
+      padding: 0 12px;
+      background: #f5f7f4;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    .time-picker-button:hover {
+      background: var(--state-soft);
+      color: var(--state);
+    }
+    .time-picker-panel {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      z-index: 1300;
+      display: none;
+      gap: 8px;
+      padding: 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgb(255 255 255 / 98%);
+      box-shadow: 0 18px 44px rgb(23 33 27 / 16%);
+    }
+    .time-picker-panel.is-open {
+      display: grid;
+    }
+    .time-select-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 88px;
+      gap: 8px;
+    }
+    .time-picker-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .time-picker-actions button {
+      width: auto;
+      min-height: 36px;
+      padding: 0 12px;
     }
     input, select, button {
       width: 100%;
@@ -771,8 +810,7 @@ def homepage() -> HTMLResponse:
   <main>
     <header>
       <div>
-        <div class="release-pill">Premium Decision Dashboard</div>
-        <h1>Outdoor Decision Cockpit</h1>
+        <h1>Plan With Weather</h1>
         <p>Plan your next outdoor window with weather-aware guidance, nearby options, and clear go/no-go recommendations.</p>
       </div>
     </header>
@@ -790,9 +828,26 @@ def homepage() -> HTMLResponse:
           <option value="golf">Golf</option>
         </select>
       </label>
-      <label>
+      <label class="time-field">
         What time?
-        <input name="time" autocomplete="off" />
+        <div class="time-control">
+          <input name="time" autocomplete="off" />
+          <button id="timePickerButton" class="time-picker-button" type="button">Pick</button>
+          <div id="timePickerPanel" class="time-picker-panel" aria-hidden="true">
+            <input id="timeDatePicker" type="date" />
+            <div class="time-select-row">
+              <select id="timeHourPicker" aria-label="Hour"></select>
+              <select id="timeMinutePicker" aria-label="Minute">
+                <option value="00">00</option>
+                <option value="30">30</option>
+              </select>
+            </div>
+            <div class="time-picker-actions">
+              <button id="timePickerCancel" class="time-picker-button" type="button">Cancel</button>
+              <button id="timePickerApply" type="button">Apply</button>
+            </div>
+          </div>
+        </div>
       </label>
       <label>
         Hours
@@ -857,6 +912,8 @@ def homepage() -> HTMLResponse:
           </div>
           <div class="panel-body">
             <p id="actionPrimary" class="action-primary"></p>
+            <h3 style="font-size: 1rem;">Summary</h3>
+            <p id="recommendation"></p>
             <div class="action-grid">
               <div class="action-block">
                 <h3>Timing</h3>
@@ -871,8 +928,6 @@ def homepage() -> HTMLResponse:
                 <ul id="actionRisk"></ul>
               </div>
             </div>
-            <h3 style="margin-top: 18px; font-size: 1rem;">Summary</h3>
-            <p id="recommendation"></p>
             <h3 style="margin-top: 18px; font-size: 1rem;">Risks</h3>
             <ul id="risks" style="margin-top: 8px;"></ul>
           </div>
@@ -936,10 +991,48 @@ def homepage() -> HTMLResponse:
     let destinationSuggestTimer = null;
     let activeSuggestionIndex = -1;
     let currentSuggestions = [];
+    let suppressNextTimePicker = false;
     const locationInput = form.elements.location;
+    const timeInput = form.elements.time;
+    const timePickerPanel = document.querySelector("#timePickerPanel");
+    const timeDatePicker = document.querySelector("#timeDatePicker");
+    const timeHourPicker = document.querySelector("#timeHourPicker");
+    const timeMinutePicker = document.querySelector("#timeMinutePicker");
+    const timePickerButton = document.querySelector("#timePickerButton");
+    const timePickerApply = document.querySelector("#timePickerApply");
+    const timePickerCancel = document.querySelector("#timePickerCancel");
     const destinationSuggestions = document.querySelector("#destinationSuggestions");
 
-    form.elements.time.value = formatDefaultTime(defaultPlannerTime());
+    const initialPlannerTime = defaultPlannerTime();
+    timeInput.value = formatDefaultTime(initialPlannerTime);
+    populateHourOptions();
+    setPickerControls(initialPlannerTime);
+
+    timeInput.addEventListener("focus", () => {
+      if (suppressNextTimePicker) {
+        suppressNextTimePicker = false;
+        return;
+      }
+      showTimePicker();
+    });
+    timePickerButton.addEventListener("click", () => showTimePicker());
+    timePickerApply.addEventListener("click", () => applyTimePicker());
+    timePickerCancel.addEventListener("click", () => hideTimePicker());
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest(".time-field")) {
+        hideTimePicker();
+      }
+    });
+
+    function applyTimePicker() {
+      const selected = parsePickerTime(timeDatePicker.value, timeHourPicker.value, timeMinutePicker.value);
+      if (selected) {
+        timeInput.value = formatDefaultTime(selected);
+      }
+      hideTimePicker();
+      suppressNextTimePicker = true;
+      timeInput.focus();
+    }
 
     locationInput.addEventListener("focus", () => {
       loadDestinationSuggestions(locationInput.value.trim(), 0);
@@ -1709,6 +1802,47 @@ def homepage() -> HTMLResponse:
       const suffix = hours >= 12 ? "PM" : "AM";
       hours = hours % 12 || 12;
       return `${year}-${month}-${day} ${hours}:${minutes} ${suffix}`;
+    }
+
+    function formatPickerDate(date) {
+      const year = date.getFullYear();
+      const month = String(date.getMonth() + 1).padStart(2, "0");
+      const day = String(date.getDate()).padStart(2, "0");
+      return `${year}-${month}-${day}`;
+    }
+
+    function populateHourOptions() {
+      timeHourPicker.replaceChildren();
+      for (let hour = 0; hour < 24; hour += 1) {
+        const option = document.createElement("option");
+        option.value = String(hour).padStart(2, "0");
+        option.textContent = new Date(2000, 0, 1, hour, 0, 0, 0).toLocaleTimeString([], { hour: "numeric" });
+        timeHourPicker.appendChild(option);
+      }
+    }
+
+    function setPickerControls(date) {
+      timeDatePicker.value = formatPickerDate(date);
+      timeHourPicker.value = String(date.getHours()).padStart(2, "0");
+      timeMinutePicker.value = date.getMinutes() >= 30 ? "30" : "00";
+    }
+
+    function parsePickerTime(datePart, hourPart, minutePart) {
+      if (!datePart || !hourPart || !minutePart) return null;
+      const [year, month, day] = datePart.split("-").map(Number);
+      const hour = Number(hourPart);
+      const minute = Number(minutePart);
+      return new Date(year, month - 1, day, hour, minute, 0, 0);
+    }
+
+    function showTimePicker() {
+      timePickerPanel.classList.add("is-open");
+      timePickerPanel.setAttribute("aria-hidden", "false");
+    }
+
+    function hideTimePicker() {
+      timePickerPanel.classList.remove("is-open");
+      timePickerPanel.setAttribute("aria-hidden", "true");
     }
 
     function defaultPlannerTime() {
