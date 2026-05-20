@@ -938,7 +938,7 @@ def homepage() -> HTMLResponse:
     const locationInput = form.elements.location;
     const destinationSuggestions = document.querySelector("#destinationSuggestions");
 
-    form.elements.time.value = formatDefaultTime(new Date());
+    form.elements.time.value = formatDefaultTime(defaultPlannerTime());
 
     locationInput.addEventListener("focus", () => {
       loadDestinationSuggestions(locationInput.value.trim(), 0);
@@ -1708,6 +1708,13 @@ def homepage() -> HTMLResponse:
       const suffix = hours >= 12 ? "PM" : "AM";
       hours = hours % 12 || 12;
       return `${year}-${month}-${day} ${hours}:${minutes} ${suffix}`;
+    }
+
+    function defaultPlannerTime() {
+      const date = new Date();
+      date.setDate(date.getDate() + 1);
+      date.setHours(9, 0, 0, 0);
+      return date;
     }
 
     function labelize(value) {
