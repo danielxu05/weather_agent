@@ -19,6 +19,7 @@ class ActivityPlanRequest(BaseModel):
 
 
 class HeatmapRequest(BaseModel):
+    location: Optional[str] = Field(None, example="Mount Si")
     time: str = Field(..., example="2026-05-17 4:00 PM")
     activity: str = Field(..., example="hiking")
     window_hours: Optional[int] = Field(4, ge=1, le=12)
@@ -772,7 +773,7 @@ def homepage() -> HTMLResponse:
       <div>
         <div class="release-pill">Premium Decision Dashboard</div>
         <h1>Outdoor Decision Cockpit</h1>
-        <p>Decision-focused planning for Seattle-area hikes and tee times, with score drivers and a location heatmap.</p>
+        <p>Plan your next outdoor window with weather-aware guidance, nearby options, and clear go/no-go recommendations.</p>
       </div>
     </header>
 
@@ -1069,7 +1070,7 @@ def homepage() -> HTMLResponse:
       const data = Object.fromEntries(new FormData(form).entries());
       data.window_hours = Number(data.window_hours || 4);
 
-      const heatmapPromise = fetchJson("/heatmap", { activity: data.activity, time: data.time, window_hours: data.window_hours })
+      const heatmapPromise = fetchJson("/heatmap", { location: data.location, activity: data.activity, time: data.time, window_hours: data.window_hours })
         .then((payload) => ({ payload }))
         .catch((err) => ({ err }));
       try {
@@ -1792,6 +1793,7 @@ def heatmap(request: HeatmapRequest) -> dict:
             target_time_text=request.time,
             activity_text=request.activity,
             window_hours=request.window_hours or 4,
+            location_query=request.location,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

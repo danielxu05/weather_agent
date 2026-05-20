@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 import re
 import time
 from typing import Dict, List, Optional
 
 from .activity import ACTIVITY_PROFILES, build_action_plan, choose_requested_window, normalize_activity
-from .cache import find_or_create_destination, get_cached_weather, log_search_event, normalize_destination_name, store_weather_cache, timed_event
+from .cache import find_or_create_destination, get_cached_weather, list_destination_records, log_search_event, normalize_destination_name, store_weather_cache, timed_event
 from .forecast import aggregate_weather
 from .geocode import geocode_place
 from .locations import list_known_locations
@@ -274,17 +275,81 @@ def forecast_api_response(destination: str, activity_type: str, start_time: str,
     }
 
 
-def score_location_heatmap(target_time_text: str, activity_text: str, window_hours: int = 4) -> dict:
+def _distance_km(origin: dict, destination: dict) -> float:
+    lat1 = math.radians(float(origin["latitude"]))
+    lon1 = math.radians(float(origin["longitude"]))
+    lat2 = math.radians(float(destination["latitude"]))
+    lon2 = math.radians(float(destination["longitude"]))
+    dlat = lat2 - lat1
+    dlon = lon2 - lon1
+    value = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    value = min(1.0, max(0.0, value))
+    return 6371.0 * 2 * math.atan2(math.sqrt(value), math.sqrt(1 - value))
+
+
+def _destination_record_to_location(record: dict) -> dict:
+    place_type = record.get("place_type") or "general"
+    return {
+        "id": record.get("id"),
+        "name": record.get("display_name") or record.get("input_name"),
+        "category": place_type,
+        "latitude": record.get("latitude"),
+        "longitude": record.get("longitude"),
+        "timezone": record.get("timezone") or "UTC",
+        "admin1": record.get("region"),
+        "country": record.get("country"),
+        "city": record.get("city"),
+        "state": record.get("state"),
+        "terrain": "mountain" if place_type == "hiking" else "general",
+        "resolver": record.get("geocoding_provider") or "destination_registry",
+    }
+
+
+def _nearby_activity_locations(center: dict, activity_key: str, limit: int = 12) -> list[dict]:
+    records = list_destination_records(limit=3000)
+    candidates = []
+    seen = set()
+    for record in records:
+        if record.get("place_type") != activity_key:
+            continue
+        if record.get("latitude") is None or record.get("longitude") is None:
+            continue
+        location = _destination_record_to_location(record)
+        key = (
+            normalize_destination_name(location.get("name") or ""),
+            round(float(location["latitude"]), 4),
+            round(float(location["longitude"]), 4),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        location["distance_km"] = round(_distance_km(center, location), 1)
+        candidates.append(location)
+
+    if candidates:
+        return sorted(candidates, key=lambda item: item["distance_km"])[:limit]
+
+    fallback = []
+    for location in list_known_locations():
+        if location.get("category") != activity_key:
+            continue
+        item = dict(location)
+        item["distance_km"] = round(_distance_km(center, item), 1)
+        fallback.append(item)
+    return sorted(fallback, key=lambda item: item["distance_km"])[:limit]
+
+
+def score_location_heatmap(target_time_text: str, activity_text: str, window_hours: int = 4, location_query: Optional[str] = None) -> dict:
     activity_key = normalize_activity(activity_text)
     profile = ACTIVITY_PROFILES[activity_key]
     target_time = parse_target_datetime(target_time_text)
     start = (target_time.date() - datetime.timedelta(days=1)).isoformat()
     end = (target_time.date() + datetime.timedelta(days=1)).isoformat()
+    center = _resolve_destination(location_query)[0] if location_query else {"name": "Seattle", "latitude": 47.6062, "longitude": -122.3321}
+    locations = _nearby_activity_locations(center, activity_key)
 
     points = []
-    for location in list_known_locations():
-        if location.get("category") != activity_key:
-            continue
+    for location in locations:
         try:
             weather = aggregate_weather(location, start, end)
             best = choose_requested_window(weather["hourly"], profile, target_time, window_hours=window_hours)
@@ -295,6 +360,7 @@ def score_location_heatmap(target_time_text: str, activity_text: str, window_hou
                     "category": location["category"],
                     "latitude": location["latitude"],
                     "longitude": location["longitude"],
+                    "distance_km": location.get("distance_km"),
                     "score": best["rating"]["score"],
                     "decision": best["decision"],
                     "best_window": best["best_window"],
@@ -313,6 +379,7 @@ def score_location_heatmap(target_time_text: str, activity_text: str, window_hou
                     "category": location["category"],
                     "latitude": location["latitude"],
                     "longitude": location["longitude"],
+                    "distance_km": location.get("distance_km"),
                     "error": str(exc),
                 }
             )
@@ -323,5 +390,10 @@ def score_location_heatmap(target_time_text: str, activity_text: str, window_hou
         "requested_time": target_time.isoformat(),
         "count": len(points),
         "average_score": round(sum(valid_scores) / len(valid_scores), 1) if valid_scores else None,
-        "points": sorted(points, key=lambda item: item.get("score", -1), reverse=True),
+        "center": {
+            "name": center.get("name"),
+            "latitude": center.get("latitude"),
+            "longitude": center.get("longitude"),
+        },
+        "points": sorted(points, key=lambda item: item.get("distance_km", 9999)),
     }
