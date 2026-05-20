@@ -136,6 +136,73 @@ def homepage() -> HTMLResponse:
       font-size: 0.85rem;
       font-weight: 650;
     }
+    .location-field {
+      position: relative;
+    }
+    .suggestion-dropdown {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      z-index: 1300;
+      display: none;
+      max-height: 310px;
+      overflow: auto;
+      padding: 6px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgb(255 255 255 / 98%);
+      box-shadow: 0 18px 44px rgb(23 33 27 / 16%);
+    }
+    .suggestion-dropdown.is-open {
+      display: grid;
+      gap: 4px;
+    }
+    .suggestion-option {
+      width: 100%;
+      min-height: 48px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink);
+      text-align: left;
+      cursor: pointer;
+      font: inherit;
+    }
+    .suggestion-option:hover,
+    .suggestion-option.is-active {
+      background: var(--state-soft);
+    }
+    .suggestion-option strong {
+      display: block;
+      color: var(--ink);
+      font-size: 0.94rem;
+      line-height: 1.15;
+      overflow-wrap: anywhere;
+    }
+    .suggestion-option span {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 650;
+      line-height: 1.15;
+    }
+    .suggestion-type {
+      align-self: center;
+      padding: 3px 7px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      font-size: 0.72rem;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
     input, select, button {
       width: 100%;
       min-height: 44px;
@@ -710,10 +777,10 @@ def homepage() -> HTMLResponse:
     </header>
 
     <form id="planner">
-      <label>
+      <label class="location-field">
         Where are you going?
-        <input name="location" value="Mount Si" autocomplete="off" list="destinationSuggestions" />
-        <datalist id="destinationSuggestions"></datalist>
+        <input name="location" value="Mount Si" autocomplete="off" aria-autocomplete="list" aria-controls="destinationSuggestions" />
+        <div id="destinationSuggestions" class="suggestion-dropdown" role="listbox"></div>
       </label>
       <label>
         What activity?
@@ -866,38 +933,121 @@ def homepage() -> HTMLResponse:
     let timelineSummaryText = "Hover a metric card to isolate that trend";
     let requestSeq = 0;
     let destinationSuggestTimer = null;
+    let activeSuggestionIndex = -1;
+    let currentSuggestions = [];
     const locationInput = form.elements.location;
     const destinationSuggestions = document.querySelector("#destinationSuggestions");
 
     form.elements.time.value = formatDefaultTime(new Date());
 
+    locationInput.addEventListener("focus", () => {
+      loadDestinationSuggestions(locationInput.value.trim(), 0);
+    });
+
+    locationInput.addEventListener("click", () => {
+      loadDestinationSuggestions(locationInput.value.trim(), 0);
+    });
+
     locationInput.addEventListener("input", () => {
-      window.clearTimeout(destinationSuggestTimer);
-      const query = locationInput.value.trim();
-      if (query.length < 2) {
-        destinationSuggestions.replaceChildren();
-        return;
+      loadDestinationSuggestions(locationInput.value.trim(), 120);
+    });
+
+    locationInput.addEventListener("keydown", (event) => {
+      if (!destinationSuggestions.classList.contains("is-open") || !currentSuggestions.length) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveSuggestion(Math.min(currentSuggestions.length - 1, activeSuggestionIndex + 1));
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveSuggestion(Math.max(0, activeSuggestionIndex - 1));
+      } else if (event.key === "Enter" && activeSuggestionIndex >= 0) {
+        event.preventDefault();
+        selectDestinationSuggestion(currentSuggestions[activeSuggestionIndex]);
+      } else if (event.key === "Escape") {
+        hideDestinationSuggestions();
       }
-      destinationSuggestTimer = window.setTimeout(async () => {
+    });
+
+    document.addEventListener("click", (event) => {
+      if (!event.target.closest(".location-field")) {
+        hideDestinationSuggestions();
+      }
+    });
+
+    async function loadDestinationSuggestions(query, delay = 0) {
+      window.clearTimeout(destinationSuggestTimer);
+      const normalized = query.trim();
+      const request = async () => {
         try {
-          const response = await fetch(`/api/destinations/suggest?q=${encodeURIComponent(query)}&limit=8`);
+          const response = await fetch(`/api/destinations/suggest?q=${encodeURIComponent(normalized)}&limit=8`);
           if (!response.ok) return;
           const payload = await response.json();
-          destinationSuggestions.replaceChildren();
-          (payload.suggestions || []).forEach((item) => {
-            const option = document.createElement("option");
-            option.value = item.destination;
-            option.label = item.label;
-            destinationSuggestions.appendChild(option);
-          });
+          renderDestinationSuggestions(payload.suggestions || []);
         } catch (err) {
-          destinationSuggestions.replaceChildren();
+          renderDestinationSuggestions([]);
         }
-      }, 120);
-    });
+      };
+      if (delay > 0) {
+        destinationSuggestTimer = window.setTimeout(request, delay);
+      } else {
+        await request();
+      }
+    }
+
+    function renderDestinationSuggestions(items) {
+      currentSuggestions = items;
+      activeSuggestionIndex = -1;
+      destinationSuggestions.replaceChildren();
+      if (!items.length) {
+        hideDestinationSuggestions();
+        return;
+      }
+      items.forEach((item, index) => {
+        const option = document.createElement("button");
+        option.type = "button";
+        option.className = "suggestion-option";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.innerHTML = `
+          <span>
+            <strong>${escapeHtml(item.destination)}</strong>
+            <span>${escapeHtml([item.city, item.state].filter(Boolean).join(", ") || "Saved destination")}</span>
+          </span>
+          <em class="suggestion-type">${escapeHtml(item.place_type || "place")}</em>
+        `;
+        option.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+          selectDestinationSuggestion(item);
+        });
+        option.addEventListener("mouseenter", () => setActiveSuggestion(index));
+        destinationSuggestions.appendChild(option);
+      });
+      destinationSuggestions.classList.add("is-open");
+    }
+
+    function setActiveSuggestion(index) {
+      activeSuggestionIndex = index;
+      [...destinationSuggestions.querySelectorAll(".suggestion-option")].forEach((option, optionIndex) => {
+        const active = optionIndex === index;
+        option.classList.toggle("is-active", active);
+        option.setAttribute("aria-selected", active ? "true" : "false");
+      });
+    }
+
+    function selectDestinationSuggestion(item) {
+      locationInput.value = item.destination;
+      hideDestinationSuggestions();
+      locationInput.focus();
+    }
+
+    function hideDestinationSuggestions() {
+      activeSuggestionIndex = -1;
+      destinationSuggestions.classList.remove("is-open");
+    }
 
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      hideDestinationSuggestions();
       const requestId = ++requestSeq;
       error.style.display = "none";
       resetDashboardLoading();
@@ -1551,6 +1701,15 @@ def homepage() -> HTMLResponse:
 
     function labelize(value) {
       return value.replaceAll("_", " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase());
+    }
+
+    function escapeHtml(value) {
+      return String(value || "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
     }
   </script>
 </body>
