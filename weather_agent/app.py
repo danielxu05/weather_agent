@@ -1869,6 +1869,10 @@ def homepage() -> HTMLResponse:
         .replaceAll("'", "&#039;");
     }
   </script>
+  <script>
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+  </script>
+  <script defer src="https://cdn.vercel-insights.com/v1/script.js"></script>
 </body>
 </html>
 """,
