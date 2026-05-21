@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import os
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .locations import list_known_locations
-from .destination_search import suggest_destinations
+from .destination_search import refresh_destination_index, suggest_destinations, warm_destination_index
 from .service import forecast_api_response, plan_activity, score_location_heatmap
 
 
@@ -37,6 +38,11 @@ app = FastAPI(
     description="Decision-focused outdoor weather recommendations for Seattle-area hiking and golf.",
     version="0.1.0",
 )
+
+
+@app.on_event("startup")
+def startup() -> None:
+    warm_destination_index()
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1892,6 +1898,15 @@ def locations() -> dict:
 @app.get("/api/destinations/suggest")
 def destination_suggestions(q: str = Query("", min_length=0), limit: int = Query(8, ge=1, le=20)) -> dict:
     return {"suggestions": suggest_destinations(q, limit)}
+
+
+@app.post("/api/destinations/refresh")
+def refresh_destinations(x_admin_token: Optional[str] = Header(None)) -> dict:
+    expected_token = os.getenv("ADMIN_REFRESH_TOKEN")
+    if not expected_token or x_admin_token != expected_token:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    refresh_destination_index(rebuild=True)
+    return {"status": "ok"}
 
 
 @app.post("/plan")

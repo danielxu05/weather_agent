@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from .cache import list_destination_records, normalize_destination_name
 from .locations import list_known_locations
 
 
-INDEX_TTL_SECONDS = 300
+INDEX_TTL_SECONDS = int(os.getenv("DESTINATION_INDEX_TTL_SECONDS", str(24 * 60 * 60)))
 MAX_PREFIX_LENGTH = 48
 
 _TOKEN_RE = re.compile(r"[^a-z0-9]+")
@@ -56,6 +57,17 @@ def suggest_destinations(query: str, limit: int = 8) -> list[dict]:
     return _get_index().suggest(query, max(1, min(int(limit or 8), 20)))
 
 
+def refresh_destination_index(rebuild: bool = False) -> None:
+    global _INDEX_CACHE
+    _INDEX_CACHE = None
+    if rebuild:
+        _get_index()
+
+
+def warm_destination_index() -> None:
+    _get_index()
+
+
 def format_suggestion(record: dict) -> dict:
     city, state = _city_state(record)
     display_name = record.get("display_name") or record.get("input_name") or record.get("name") or ""
@@ -76,14 +88,15 @@ def format_suggestion(record: dict) -> dict:
 def _get_index() -> DestinationSuggestionIndex:
     global _INDEX_CACHE
     now = time.monotonic()
-    if _INDEX_CACHE and now - _INDEX_CACHE[0] < INDEX_TTL_SECONDS:
+    if INDEX_TTL_SECONDS > 0 and _INDEX_CACHE and now - _INDEX_CACHE[0] < INDEX_TTL_SECONDS:
         return _INDEX_CACHE[1]
 
     records = list_destination_records(limit=3000)
     if not records:
         records = _known_location_records()
     index = DestinationSuggestionIndex.build(records)
-    _INDEX_CACHE = (now, index)
+    if INDEX_TTL_SECONDS > 0:
+        _INDEX_CACHE = (now, index)
     return index
 
 
