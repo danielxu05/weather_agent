@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - optional production dependency
 
 
 LOGGER = logging.getLogger(__name__)
-SCHEMA_PATH = Path(__file__).with_name("migrations").joinpath("001_weather_cache.sql")
+SCHEMA_PATH = Path(__file__).resolve().parent.parent.joinpath("migrations", "20260519183000_weather-cache.sql")
 INSFORGE_TIMEOUT_SECONDS = 12
 
 
