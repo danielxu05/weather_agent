@@ -14,6 +14,11 @@ from urllib.parse import urlencode
 import requests
 
 try:
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover - optional local convenience
+    load_dotenv = None
+
+try:
     import psycopg
     from psycopg.rows import dict_row
 except ImportError:  # pragma: no cover - optional production dependency
@@ -24,6 +29,11 @@ except ImportError:  # pragma: no cover - optional production dependency
 LOGGER = logging.getLogger(__name__)
 SCHEMA_PATH = Path(__file__).resolve().parent.parent.joinpath("migrations", "20260519183000_weather-cache.sql")
 INSFORGE_TIMEOUT_SECONDS = 12
+
+if load_dotenv:
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent
+    load_dotenv(PROJECT_ROOT / ".env")
+    load_dotenv(PROJECT_ROOT / ".env.local", override=True)
 
 
 def normalize_destination_name(input_name: str) -> str:

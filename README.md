@@ -139,12 +139,27 @@ python -m weather_agent.deploy seed-cache --activity tennis --limit 12
 
 ## Destination Index
 
-Destination prefix search uses an in-process index. On app startup, it builds from the `destinations` table.
+Destination prefix search uses a deploy-time static index when available. Vercel runs:
+
+```powershell
+python3 -m weather_agent.destination_search build-static-index --require-records
+```
+
+That command reads the `destinations` table and writes `.generated/destination_index.json`. At runtime, the app loads that JSON into memory and performs prefix search without querying InsForge for each suggestion request.
+
+For local development, you can build the same static index manually:
+
+```powershell
+python -m weather_agent.destination_search build-static-index
+```
+
+If `.generated/destination_index.json` is missing, the app falls back to the old runtime behavior: load destinations from InsForge/database on startup, then cache the in-process index.
 
 Default cache TTL:
 
 ```env
 DESTINATION_INDEX_TTL_SECONDS=86400
+DESTINATION_STATIC_INDEX_PATH=.generated/destination_index.json
 ```
 
 Admin refresh endpoint:
