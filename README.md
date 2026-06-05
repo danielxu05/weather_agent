@@ -101,11 +101,12 @@ python -m compileall weather_agent
 
 ## Destination Backfill
 
-Seattle hiking/golf examples:
+Seattle hiking/golf/tennis examples:
 
 ```powershell
 python -m weather_agent.deploy backfill-golf-courses --radius-km 80
 python -m weather_agent.deploy backfill-hiking-destinations --radius-km 120 --max-records 150
+python -m weather_agent.deploy backfill-tennis-courts --radius-km 50
 ```
 
 Bay Area examples:
@@ -113,6 +114,27 @@ Bay Area examples:
 ```powershell
 python -m weather_agent.deploy backfill-golf-courses --center-label "Bay Area" --center-lat 37.7749 --center-lon -122.4194 --default-state CA --radius-km 100
 python -m weather_agent.deploy backfill-hiking-destinations --center-label "Bay Area" --center-lat 37.7749 --center-lon -122.4194 --default-state CA --radius-km 120 --max-records 250
+python -m weather_agent.deploy backfill-tennis-courts --center-label "Bay Area" --center-lat 37.7749 --center-lon -122.4194 --default-state CA --radius-km 60
+```
+
+Global golf travel destinations:
+
+```powershell
+scripts/backfill_world_golf_courses.sh --dry-run
+scripts/backfill_world_golf_courses.sh
+```
+
+Custom international golf center:
+
+```powershell
+python -m weather_agent.deploy backfill-golf-courses --center-label "St Andrews" --center-lat 56.3398 --center-lon -2.7967 --default-state Scotland --country GB --timezone Europe/London --radius-km 35
+```
+
+Seed the weather cache from existing destination DB records:
+
+```powershell
+python -m weather_agent.deploy seed-cache --limit 24
+python -m weather_agent.deploy seed-cache --activity tennis --limit 12
 ```
 
 ## Destination Index

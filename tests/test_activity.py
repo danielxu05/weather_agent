@@ -78,6 +78,25 @@ def test_golf_score_penalizes_wind_and_rain() -> None:
     assert rate_conditions(profile, good)["score"] > rate_conditions(profile, bad)["score"]
 
 
+def test_tennis_score_penalizes_wet_windy_courts() -> None:
+    profile = ACTIVITY_PROFILES["tennis"]
+    good = {
+        "time": datetime.datetime(2026, 5, 17, 9),
+        "temperature_c": 20,
+        "precipitation_mm": 0,
+        "wind_speed_kmh": 6,
+        "wind_gust_kmh": 10,
+        "cloud_cover_pct": 30,
+    }
+    bad = dict(good, precipitation_mm=0.5, wind_speed_kmh=24, wind_gust_kmh=36)
+
+    good_rating = rate_conditions(profile, good, [good])
+    bad_rating = rate_conditions(profile, bad, [bad, bad, bad])
+
+    assert good_rating["score"] > bad_rating["score"]
+    assert "court_wetness" in bad_rating["component_scores"]
+
+
 def test_choose_best_window_returns_decision_and_risks() -> None:
     profile = ACTIVITY_PROFILES["hiking"]
     target = datetime.datetime(2026, 5, 17, 7)
@@ -241,3 +260,21 @@ def test_golf_action_plan_includes_wind_adjustment() -> None:
     plan = build_action_plan(profile, point, rating, ["wind may affect ball flight"], "12pm - 4pm")
 
     assert any("club" in item.lower() or "ball flight" in item.lower() for item in plan["risk_mitigation"])
+
+
+def test_tennis_action_plan_includes_court_surface_check() -> None:
+    profile = ACTIVITY_PROFILES["tennis"]
+    point = {
+        "time": datetime.datetime(2026, 5, 17, 12),
+        "temperature_c": 18,
+        "precipitation_mm": 0.2,
+        "wind_speed_kmh": 8,
+        "wind_gust_kmh": 12,
+        "cloud_cover_pct": 20,
+        "uv_index": 4.0,
+    }
+    rating = rate_conditions(profile, point, [point, point])
+
+    plan = build_action_plan(profile, point, rating, ["recent rain may leave courts slick"], "12pm - 4pm")
+
+    assert any("court surface" in item.lower() or "slick" in item.lower() for item in plan["risk_mitigation"])

@@ -10,72 +10,10 @@ from typing import Iterable
 
 import requests
 
-from .cache import cache_enabled, init_cache_schema, normalize_destination_name, upsert_destination_records
-from .service import plan_activity
+from .activity import ACTIVITY_PROFILES
+from .cache import cache_enabled, init_cache_schema, list_destination_records, normalize_destination_name, upsert_destination_records
+from .service import warm_weather_cache
 
-
-SEED_DESTINATIONS = [
-    "Yosemite National Park",
-    "Lake Tahoe",
-    "Mission Peak",
-    "Mount Tamalpais",
-    "Point Reyes National Seashore",
-    "Half Moon Bay",
-    "Big Sur",
-    "Joshua Tree National Park",
-    "Zion National Park",
-    "Grand Canyon National Park",
-    "Golden Gate Park",
-    "Muir Woods National Monument",
-    "Mount Diablo State Park",
-    "Santa Cruz",
-    "Pinnacles National Park",
-]
-
-HIKING_MOUNTAIN_DESTINATIONS = [
-    ("Mount Si", 47.4887, -121.7237, "North Bend", 1270, ["mt si", "mount si trail"]),
-    ("Little Si", 47.4864, -121.7552, "North Bend", 478, ["little mount si"]),
-    ("Mailbox Peak", 47.4665, -121.6762, "North Bend", 1478, ["mailbox"]),
-    ("Mount Teneriffe", 47.4868, -121.6988, "North Bend", 1453, ["teneriffe"]),
-    ("Teneriffe Falls", 47.4898, -121.7052, "North Bend", 730, ["kamika falls"]),
-    ("Rattlesnake Ledge", 47.4353, -121.7717, "North Bend", 630, ["rattlesnake lake", "rattlesnake"]),
-    ("Tiger Mountain", 47.5036, -121.9737, "Issaquah", 914, ["west tiger mountain", "poo poo point"]),
-    ("Poo Poo Point", 47.4995, -122.0212, "Issaquah", 563, ["chirico trail"]),
-    ("Squak Mountain", 47.5098, -122.0584, "Issaquah", 616, ["squak mountain state park"]),
-    ("Cougar Mountain", 47.5318, -122.1121, "Issaquah", 483, ["cougar mountain regional wildland park"]),
-    ("Mount Washington", 47.4429, -121.6720, "North Bend", 1351, ["mount washington trail"]),
-    ("Dirty Harry's Balcony", 47.4483, -121.6110, "North Bend", 911, ["dirty harry balcony"]),
-    ("Granite Mountain", 47.3974, -121.4866, "Snoqualmie Pass", 1719, ["granite mountain lookout"]),
-    ("Bandera Mountain", 47.3980, -121.5350, "Snoqualmie Pass", 1579, ["bandera"]),
-    ("Mount Defiance", 47.4161, -121.6100, "Snoqualmie Pass", 1706, ["defiance"]),
-    ("McClellan Butte", 47.4143, -121.5896, "Snoqualmie Pass", 1572, ["mcclellan butte"]),
-    ("Mount Catherine", 47.3695, -121.4234, "Snoqualmie Pass", 1536, ["catherine"]),
-    ("Kendall Katwalk", 47.4447, -121.3955, "Snoqualmie Pass", 1646, ["kendall peak", "pacific crest trail kendall"]),
-    ("Snow Lake", 47.4569, -121.4120, "Snoqualmie Pass", 1341, ["snow lake trail"]),
-    ("Melakwa Lake", 47.4219, -121.4424, "Snoqualmie Pass", 1372, ["melakwa"]),
-    ("Pratt Lake", 47.5157, -121.5143, "Snoqualmie Pass", 1039, ["pratt lake trail"]),
-    ("Mason Lake", 47.4175, -121.5649, "Snoqualmie Pass", 1280, ["ira spring trail"]),
-    ("Mount Pilchuck", 48.0576, -121.7975, "Granite Falls", 1627, ["pilchuck"]),
-    ("Lake 22", 48.0771, -121.7452, "Granite Falls", 732, ["lake twenty two", "lake 22 trail"]),
-    ("Mount Dickerman", 48.0612, -121.5027, "Darrington", 1746, ["dickerman"]),
-    ("Vesper Peak", 48.0201, -121.4875, "Granite Falls", 1894, ["vesper"]),
-    ("Mount Forgotten", 48.1758, -121.4374, "Darrington", 1837, ["forgotten meadows"]),
-    ("Mount Pugh", 48.1536, -121.3762, "Darrington", 2196, ["pugh"]),
-    ("Mount Index", 47.8193, -121.5735, "Index", 1812, ["index"]),
-    ("Heybrook Lookout", 47.8080, -121.5356, "Index", 518, ["heybrook"]),
-    ("Wallace Falls", 47.8662, -121.6820, "Gold Bar", 503, ["wallace falls state park"]),
-    ("Mount Baring", 47.7748, -121.4882, "Skykomish", 1873, ["baring mountain"]),
-    ("Mount Persis", 47.7925, -121.5740, "Index", 1664, ["persis"]),
-    ("Mount Townsend", 47.8567, -123.0341, "Quilcene", 1914, ["townsend"]),
-    ("Mount Ellinor", 47.5229, -123.2457, "Hoodsport", 1816, ["ellinor"]),
-    ("Mount Walker", 47.7918, -122.9147, "Quilcene", 853, ["mount walker viewpoint"]),
-    ("Mount Storm King", 48.0587, -123.7893, "Port Angeles", 1375, ["storm king"]),
-    ("Hurricane Hill", 47.9782, -123.5178, "Port Angeles", 1757, ["hurricane ridge"]),
-    ("Mount Rainier National Park", 46.8797, -121.7269, "Ashford", 1647, ["rainier", "mt rainier"]),
-    ("Mount Fremont Lookout", 46.9141, -121.6725, "Mount Rainier", 2195, ["fremont lookout"]),
-    ("Burroughs Mountain", 46.9162, -121.7047, "Mount Rainier", 2376, ["burroughs"]),
-    ("Tolmie Peak", 46.9326, -121.8602, "Mount Rainier", 1804, ["tolmie peak lookout"]),
-]
 
 OVERPASS_URL = os.getenv("OVERPASS_URL", "https://overpass-api.de/api/interpreter")
 OVERPASS_FALLBACK_URLS = [
@@ -91,6 +29,8 @@ DEFAULT_CENTER_STATE = "WA"
 DEFAULT_BACKFILL_RADIUS_KM = 80
 DEFAULT_HIKING_RADIUS_KM = 120
 DEFAULT_HIKING_MAX_RECORDS = 150
+DEFAULT_TENNIS_RADIUS_KM = 50
+DEFAULT_CACHE_SEED_LIMIT = 24
 REVERSE_GEOCODE_PAUSE_SECONDS = 1.0
 STATE_ABBREVIATIONS = {
     "Washington": "WA",
@@ -118,6 +58,13 @@ GENERIC_HIKING_NAMES = {
     "view",
     "viewpoint",
 }
+GENERIC_TENNIS_NAMES = {
+    "court",
+    "courts",
+    "tennis",
+    "tennis court",
+    "tennis courts",
+}
 
 
 def configure_logging() -> None:
@@ -127,7 +74,30 @@ def configure_logging() -> None:
     )
 
 
-def seed_cache() -> int:
+def _seedable_destination_records(limit: int, activity_filter: str | None = None) -> list[tuple[str, str]]:
+    records = list_destination_records(limit=min(max(limit * 5, limit), 5000))
+    destinations: list[tuple[str, str]] = []
+    seen = set()
+    for record in records:
+        activity = record.get("place_type") or record.get("category")
+        if activity not in ACTIVITY_PROFILES:
+            continue
+        if activity_filter and activity != activity_filter:
+            continue
+        destination = (record.get("display_name") or record.get("input_name") or "").strip()
+        if not destination:
+            continue
+        key = (destination.lower(), activity)
+        if key in seen:
+            continue
+        seen.add(key)
+        destinations.append((destination, activity))
+        if len(destinations) >= limit:
+            break
+    return destinations
+
+
+def seed_cache(limit: int = DEFAULT_CACHE_SEED_LIMIT, activity_filter: str | None = None) -> int:
     configure_logging()
     if os.getenv("CACHE_SEED_ENABLED", "true").lower() not in {"1", "true", "yes"}:
         print("Cache seed skipped because CACHE_SEED_ENABLED is false.")
@@ -137,17 +107,23 @@ def seed_cache() -> int:
         return 0
 
     init_cache_schema()
+    safe_limit = max(1, min(limit, 250))
+    seed_targets = _seedable_destination_records(safe_limit, activity_filter=activity_filter)
+    if not seed_targets:
+        print("Cache seed skipped; no seedable destinations found in destination DB. Run a backfill command first.")
+        return 0
+
     start_time = (datetime.datetime.now() + datetime.timedelta(days=1)).replace(hour=8, minute=0, second=0, microsecond=0)
     successes = 0
     failures: list[tuple[str, str]] = []
-    for destination in SEED_DESTINATIONS:
+    for destination, activity in seed_targets:
         try:
-            plan_activity(destination, start_time.isoformat(), "hiking", window_hours=8)
+            warm_weather_cache(destination, start_time.isoformat())
             successes += 1
-            print("seeded: {}".format(destination))
+            print("seeded: {} ({})".format(destination, activity))
         except Exception as exc:
             failures.append((destination, str(exc)))
-            print("failed: {} ({})".format(destination, exc))
+            print("failed: {} / {} ({})".format(destination, activity, exc))
 
     print("Seed summary: {} succeeded, {} failed.".format(successes, len(failures)))
     return 1 if failures and successes == 0 else 0
@@ -235,6 +211,14 @@ def _region(city: str | None, state: str) -> str:
     return state if not city else "{}, {}".format(city, state)
 
 
+def _display_region(city: str | None, state: str | None, country: str) -> str:
+    if city and state:
+        return "{}, {}".format(city, state)
+    if city:
+        return "{}, {}".format(city, country)
+    return state or country
+
+
 def _clean_hiking_name(name: str) -> str:
     return re.sub(r"\s+", " ", (name or "").strip())
 
@@ -250,7 +234,23 @@ def _is_quality_hiking_name(name: str) -> bool:
     return True
 
 
-def _golf_records_from_overpass(elements: Iterable[dict], default_state: str = DEFAULT_CENTER_STATE) -> list[dict]:
+def _is_quality_tennis_name(name: str) -> bool:
+    normalized = normalize_destination_name(name)
+    if not normalized or len(normalized) < 3:
+        return False
+    if normalized in GENERIC_TENNIS_NAMES:
+        return False
+    if re.fullmatch(r"tennis courts?(?: \d+| [a-z])?", normalized):
+        return False
+    return True
+
+
+def _golf_records_from_overpass(
+    elements: Iterable[dict],
+    default_state: str | None = DEFAULT_CENTER_STATE,
+    country: str = "US",
+    timezone: str = "America/Los_Angeles",
+) -> list[dict]:
     records = []
     reverse_cache: dict[tuple[float, float], tuple[str | None, str | None]] = {}
     for element in elements:
@@ -262,6 +262,7 @@ def _golf_records_from_overpass(elements: Iterable[dict], default_state: str = D
         if latitude is None or longitude is None:
             continue
         city, state = _city_state_from_tags(tags, latitude, longitude, reverse_cache, default_state=default_state)
+        state = state or default_state
         records.append(
             {
                 "input_name": name,
@@ -270,11 +271,56 @@ def _golf_records_from_overpass(elements: Iterable[dict], default_state: str = D
                 "place_type": "golf",
                 "latitude": latitude,
                 "longitude": longitude,
-                "country": "US",
-                "region": _region(city, state),
+                "country": country,
+                "region": _display_region(city, state, country),
                 "city": city,
                 "state": state,
-                "timezone": "America/Los_Angeles",
+                "timezone": timezone,
+                "geocoding_provider": "openstreetmap_overpass",
+                "provider_place_id": "osm:{}:{}".format(element.get("type"), element.get("id")),
+            }
+        )
+    return records
+
+
+def _tennis_records_from_overpass(
+    elements: Iterable[dict],
+    default_state: str | None = DEFAULT_CENTER_STATE,
+    country: str = "US",
+    timezone: str = "America/Los_Angeles",
+) -> list[dict]:
+    records = []
+    seen = set()
+    reverse_cache: dict[tuple[float, float], tuple[str | None, str | None]] = {}
+    for element in elements:
+        tags = element.get("tags") or {}
+        name = _clean_hiking_name(tags.get("name") or tags.get("operator") or tags.get("brand") or "")
+        normalized = normalize_destination_name(name)
+        if not _is_quality_tennis_name(name):
+            continue
+        latitude, longitude = _overpass_center(element)
+        if latitude is None or longitude is None:
+            continue
+        coordinate_key = (round(latitude, 4), round(longitude, 4))
+        key = (normalized, coordinate_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        city, state = _city_state_from_tags(tags, latitude, longitude, reverse_cache, default_state=default_state)
+        state = state or default_state
+        records.append(
+            {
+                "input_name": name,
+                "normalized_name": normalized,
+                "display_name": name,
+                "place_type": "tennis",
+                "latitude": latitude,
+                "longitude": longitude,
+                "country": country,
+                "region": _display_region(city, state, country),
+                "city": city,
+                "state": state,
+                "timezone": timezone,
                 "geocoding_provider": "openstreetmap_overpass",
                 "provider_place_id": "osm:{}:{}".format(element.get("type"), element.get("id")),
             }
@@ -324,47 +370,6 @@ def _hiking_records_from_overpass(elements: Iterable[dict], max_records: int = D
         if len(records) >= max_records:
             break
     return records
-
-
-def _hiking_mountain_records() -> list[dict]:
-    records = []
-    for name, latitude, longitude, city, _elevation_m, _aliases in HIKING_MOUNTAIN_DESTINATIONS:
-        records.append(
-            {
-                "input_name": name,
-                "normalized_name": normalize_destination_name(name),
-                "display_name": name,
-                "place_type": "hiking",
-                "latitude": latitude,
-                "longitude": longitude,
-                "country": "US",
-                "region": "{}, WA".format(city),
-                "city": city,
-                "state": "WA",
-                "timezone": "America/Los_Angeles",
-                "geocoding_provider": "curated_hiking_seed",
-                "provider_place_id": "curated:hiking:{}".format(normalize_destination_name(name).replace(" ", "-")),
-            }
-        )
-    return records
-
-
-def backfill_hiking_mountains(dry_run: bool = False) -> int:
-    configure_logging()
-    if not cache_enabled():
-        print("Backfill skipped; configure INSFORGE_API_URL and INSFORGE_API_KEY first.")
-        return 1
-
-    records = _hiking_mountain_records()
-    print("Prepared {} curated Seattle-area hiking mountain destination(s).".format(len(records)))
-    if dry_run:
-        for record in records:
-            print("- {display_name} ({city}, {state}) {latitude:.5f}, {longitude:.5f}".format(**record))
-        return 0
-
-    inserted, updated, skipped = upsert_destination_records(records)
-    print("Backfill summary: {} inserted, {} updated, {} skipped.".format(inserted, updated, skipped))
-    return 0
 
 
 def discover_hiking_destinations(
@@ -430,25 +435,23 @@ def backfill_golf_courses(
     center_label: str = DEFAULT_CENTER_LABEL,
     center_latitude: float = DEFAULT_CENTER_LATITUDE,
     center_longitude: float = DEFAULT_CENTER_LONGITUDE,
-    default_state: str = DEFAULT_CENTER_STATE,
+    default_state: str | None = DEFAULT_CENTER_STATE,
+    country: str = "US",
+    timezone: str = "America/Los_Angeles",
 ) -> int:
     configure_logging()
     if not cache_enabled():
         print("Backfill skipped; configure INSFORGE_API_URL and INSFORGE_API_KEY first.")
         return 1
 
-    radius_m = max(1, radius_km) * 1000
-    query = """
-    [out:json][timeout:45];
-    (
-      node["leisure"="golf_course"](around:{radius},{lat},{lon});
-      way["leisure"="golf_course"](around:{radius},{lat},{lon});
-      relation["leisure"="golf_course"](around:{radius},{lat},{lon});
-    );
-    out center tags;
-    """.format(radius=radius_m, lat=center_latitude, lon=center_longitude)
-    elements = _fetch_overpass(query)
-    records = _golf_records_from_overpass(elements, default_state=default_state)
+    records = discover_golf_courses(
+        radius_km=radius_km,
+        center_latitude=center_latitude,
+        center_longitude=center_longitude,
+        default_state=default_state,
+        country=country,
+        timezone=timezone,
+    )
     print("Found {} named golf course destination(s) within {} km of {}.".format(len(records), radius_km, center_label))
     if dry_run:
         for record in records[:25]:
@@ -462,24 +465,110 @@ def backfill_golf_courses(
     return 0
 
 
+def discover_golf_courses(
+    radius_km: int = DEFAULT_BACKFILL_RADIUS_KM,
+    center_latitude: float = DEFAULT_CENTER_LATITUDE,
+    center_longitude: float = DEFAULT_CENTER_LONGITUDE,
+    default_state: str | None = DEFAULT_CENTER_STATE,
+    country: str = "US",
+    timezone: str = "America/Los_Angeles",
+) -> list[dict]:
+    radius_m = max(1, radius_km) * 1000
+    query = """
+    [out:json][timeout:45];
+    (
+      node["leisure"="golf_course"](around:{radius},{lat},{lon});
+      way["leisure"="golf_course"](around:{radius},{lat},{lon});
+      relation["leisure"="golf_course"](around:{radius},{lat},{lon});
+    );
+    out center tags;
+    """.format(radius=radius_m, lat=center_latitude, lon=center_longitude)
+    elements = _fetch_overpass(query)
+    return _golf_records_from_overpass(elements, default_state=default_state, country=country, timezone=timezone)
+
+
+def backfill_tennis_courts(
+    radius_km: int = DEFAULT_TENNIS_RADIUS_KM,
+    dry_run: bool = False,
+    center_label: str = DEFAULT_CENTER_LABEL,
+    center_latitude: float = DEFAULT_CENTER_LATITUDE,
+    center_longitude: float = DEFAULT_CENTER_LONGITUDE,
+    default_state: str | None = DEFAULT_CENTER_STATE,
+    country: str = "US",
+    timezone: str = "America/Los_Angeles",
+) -> int:
+    configure_logging()
+    if not cache_enabled():
+        print("Backfill skipped; configure INSFORGE_API_URL and INSFORGE_API_KEY first.")
+        return 1
+
+    records = discover_tennis_courts(
+        radius_km=radius_km,
+        center_latitude=center_latitude,
+        center_longitude=center_longitude,
+        default_state=default_state,
+        country=country,
+        timezone=timezone,
+    )
+    print("Found {} named tennis court destination(s) within {} km of {}.".format(len(records), radius_km, center_label))
+    if dry_run:
+        for record in records[:25]:
+            print("- {display_name} ({latitude:.5f}, {longitude:.5f}) [{provider_place_id}]".format(**record))
+        if len(records) > 25:
+            print("... {} more".format(len(records) - 25))
+        return 0
+
+    inserted, updated, skipped = upsert_destination_records(records)
+    print("Backfill summary: {} inserted, {} updated, {} skipped.".format(inserted, updated, skipped))
+    return 0
+
+
+def discover_tennis_courts(
+    radius_km: int = DEFAULT_TENNIS_RADIUS_KM,
+    center_latitude: float = DEFAULT_CENTER_LATITUDE,
+    center_longitude: float = DEFAULT_CENTER_LONGITUDE,
+    default_state: str | None = DEFAULT_CENTER_STATE,
+    country: str = "US",
+    timezone: str = "America/Los_Angeles",
+) -> list[dict]:
+    radius_m = max(1, radius_km) * 1000
+    query = """
+    [out:json][timeout:45];
+    (
+      node["name"]["sport"="tennis"](around:{radius},{lat},{lon});
+      way["name"]["sport"="tennis"](around:{radius},{lat},{lon});
+      relation["name"]["sport"="tennis"](around:{radius},{lat},{lon});
+    );
+    out center tags;
+    """.format(radius=radius_m, lat=center_latitude, lon=center_longitude)
+    elements = _fetch_overpass(query)
+    return _tennis_records_from_overpass(elements, default_state=default_state, country=country, timezone=timezone)
+
+
 def _add_center_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--center-label", default=DEFAULT_CENTER_LABEL)
     parser.add_argument("--center-lat", type=float, default=DEFAULT_CENTER_LATITUDE)
     parser.add_argument("--center-lon", type=float, default=DEFAULT_CENTER_LONGITUDE)
     parser.add_argument("--default-state", default=DEFAULT_CENTER_STATE)
+    parser.add_argument("--country", default="US")
+    parser.add_argument("--timezone", default="America/Los_Angeles")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deployment helpers for Weather Agent.")
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("init-db", help="Create destination and weather cache tables.")
-    subcommands.add_parser("seed-cache", help="Seed destination-first weather cache.")
+    seed_cache_parser = subcommands.add_parser("seed-cache", help="Seed destination-first weather cache from destination DB.")
+    seed_cache_parser.add_argument("--limit", type=int, default=DEFAULT_CACHE_SEED_LIMIT)
+    seed_cache_parser.add_argument("--activity", choices=sorted(ACTIVITY_PROFILES))
     golf_backfill = subcommands.add_parser("backfill-golf-courses", help="Backfill Seattle-area golf courses into destinations.")
     golf_backfill.add_argument("--radius-km", type=int, default=DEFAULT_BACKFILL_RADIUS_KM)
     golf_backfill.add_argument("--dry-run", action="store_true")
     _add_center_arguments(golf_backfill)
-    hiking_backfill = subcommands.add_parser("backfill-hiking-mountains", help="Backfill curated Seattle-area hiking mountains into destinations.")
-    hiking_backfill.add_argument("--dry-run", action="store_true")
+    tennis_backfill = subcommands.add_parser("backfill-tennis-courts", help="Backfill named tennis courts into destinations.")
+    tennis_backfill.add_argument("--radius-km", type=int, default=DEFAULT_TENNIS_RADIUS_KM)
+    tennis_backfill.add_argument("--dry-run", action="store_true")
+    _add_center_arguments(tennis_backfill)
     hiking_discover = subcommands.add_parser("discover-hiking-destinations", help="Discover hiking destinations from OpenStreetMap without writing to the database.")
     hiking_discover.add_argument("--radius-km", type=int, default=DEFAULT_HIKING_RADIUS_KM)
     hiking_discover.add_argument("--max-records", type=int, default=DEFAULT_HIKING_MAX_RECORDS)
@@ -497,7 +586,7 @@ def main() -> int:
         print("Cache schema ready." if created else "Cache schema skipped; DATABASE_URL is not configured.")
         return 0
     if args.command == "seed-cache":
-        return seed_cache()
+        return seed_cache(limit=args.limit, activity_filter=args.activity)
     if args.command == "backfill-golf-courses":
         return backfill_golf_courses(
             radius_km=args.radius_km,
@@ -506,9 +595,20 @@ def main() -> int:
             center_latitude=args.center_lat,
             center_longitude=args.center_lon,
             default_state=args.default_state,
+            country=args.country,
+            timezone=args.timezone,
         )
-    if args.command == "backfill-hiking-mountains":
-        return backfill_hiking_mountains(dry_run=args.dry_run)
+    if args.command == "backfill-tennis-courts":
+        return backfill_tennis_courts(
+            radius_km=args.radius_km,
+            dry_run=args.dry_run,
+            center_label=args.center_label,
+            center_latitude=args.center_lat,
+            center_longitude=args.center_lon,
+            default_state=args.default_state,
+            country=args.country,
+            timezone=args.timezone,
+        )
     if args.command == "discover-hiking-destinations":
         records = discover_hiking_destinations(
             radius_km=args.radius_km,

@@ -268,6 +268,48 @@ def log_search_event(event: dict) -> bool:
     return False
 
 
+def log_user_feedback(feedback: dict) -> bool:
+    payload = {
+        "feedback_type": feedback.get("feedback_type") or "general",
+        "message": (feedback.get("message") or "").strip(),
+        "email": (feedback.get("email") or "").strip() or None,
+        "rating": feedback.get("rating"),
+        "location": (feedback.get("location") or "").strip() or None,
+        "activity_type": feedback.get("activity") or feedback.get("activity_type"),
+        "requested_time": (feedback.get("time") or feedback.get("requested_time") or "").strip() or None,
+        "window_hours": feedback.get("window_hours"),
+        "page_url": (feedback.get("page_url") or "").strip() or None,
+        "user_agent": (feedback.get("user_agent") or "").strip() or None,
+    }
+    if not payload["message"]:
+        return False
+    try:
+        if _insforge_configured() and not _database_url():
+            _insforge_request("POST", _records_path("user_feedback"), data=json.dumps([payload], default=_json_default))
+            return True
+        if _database_url() and psycopg:
+            with db_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO user_feedback (
+                          feedback_type, message, email, rating, location, activity_type,
+                          requested_time, window_hours, page_url, user_agent
+                        )
+                        VALUES (
+                          %(feedback_type)s, %(message)s, %(email)s, %(rating)s, %(location)s, %(activity_type)s,
+                          %(requested_time)s, %(window_hours)s, %(page_url)s, %(user_agent)s
+                        )
+                        """,
+                        payload,
+                    )
+                conn.commit()
+            return True
+    except Exception:
+        LOGGER.exception("user_feedback_write_failure")
+    return False
+
+
 def _iso_or_none(value: object) -> Optional[str]:
     if isinstance(value, (datetime.datetime, datetime.date)):
         return value.isoformat()
@@ -284,11 +326,26 @@ def list_destination_records(limit: int = 1000) -> list[dict]:
     safe_limit = max(1, min(int(limit or 1000), 5000))
     try:
         if _insforge_configured() and not _database_url():
-            payload = _insforge_request(
-                "GET",
-                _records_path("destinations", {"select": columns, "limit": str(safe_limit), "order": "updated_at.desc"}),
-            )
-            return [dict(row) for row in _records_from_payload(payload)]
+            records = []
+            page_size = min(safe_limit, 1000)
+            for offset in range(0, safe_limit, page_size):
+                payload = _insforge_request(
+                    "GET",
+                    _records_path(
+                        "destinations",
+                        {
+                            "select": columns,
+                            "limit": str(min(page_size, safe_limit - offset)),
+                            "offset": str(offset),
+                            "order": "updated_at.desc",
+                        },
+                    ),
+                )
+                page = _records_from_payload(payload)
+                records.extend(dict(row) for row in page)
+                if len(page) < page_size:
+                    break
+            return records
         if _database_url() and psycopg:
             with db_connection() as conn:
                 with conn.cursor() as cur:

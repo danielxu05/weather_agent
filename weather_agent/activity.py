@@ -53,6 +53,23 @@ ACTIVITY_PROFILES: Dict[str, ActivityProfile] = {
             "temperature": 0.18,
         },
     ),
+    "tennis": ActivityProfile(
+        key="tennis",
+        name="Tennis",
+        min_temp_c=7.0,
+        ideal_temp_c=20.0,
+        max_temp_c=32.0,
+        max_precip_mm=0.2,
+        max_wind_kmh=22.0,
+        max_gust_kmh=34.0,
+        weights={
+            "rain": 0.32,
+            "wind": 0.24,
+            "temperature": 0.18,
+            "gusts": 0.14,
+            "court_wetness": 0.12,
+        },
+    ),
 }
 
 ACTIVITY_ALIASES = {
@@ -61,6 +78,10 @@ ACTIVITY_ALIASES = {
     "hike": "hiking",
     "hiking": "hiking",
     "trail": "hiking",
+    "court": "tennis",
+    "tennis": "tennis",
+    "tennis court": "tennis",
+    "tennis courts": "tennis",
 }
 
 
@@ -137,6 +158,18 @@ def rate_conditions(profile: ActivityProfile, point: dict, nearby_points: Option
             "gusts": _score_threshold(gust_kmh, good_value=22.0, bad_value=profile.max_gust_kmh),
             "ground_wetness": _score_ground_wetness(nearby_points or [point]),
         }
+    elif profile.key == "tennis":
+        component_scores = {
+            "rain": _score_threshold(precip_mm, good_value=0.05, bad_value=profile.max_precip_mm),
+            "wind": _score_threshold(wind_kmh, good_value=10.0, bad_value=profile.max_wind_kmh),
+            "temperature": _score_temperature(temp_c, profile),
+            "gusts": _score_threshold(gust_kmh, good_value=18.0, bad_value=profile.max_gust_kmh),
+            "court_wetness": _score_threshold(
+                sum(float(context_point.get("precipitation_mm", 0.0) or 0.0) for context_point in nearby_points or [point]),
+                good_value=0.2,
+                bad_value=2.0,
+            ),
+        }
     else:
         summit_wind = gust_kmh if point.get("terrain") == "mountain" else max(wind_kmh, gust_kmh * 0.8)
         component_scores = {
@@ -195,6 +228,17 @@ def _risk_text(profile: ActivityProfile, point: dict, all_points: List[dict]) ->
             risks.append("gusts may make club selection inconsistent")
         if _score_ground_wetness(all_points[:4]) < 0.6:
             risks.append("recent rain may leave the course wet")
+    elif profile.key == "tennis":
+        if wind > profile.max_wind_kmh * 0.7:
+            risks.append("wind may affect ball tosses and shot control")
+        if gust > profile.max_gust_kmh * 0.7:
+            risks.append("gusts may make serves inconsistent")
+        if _score_threshold(
+            sum(float(p.get("precipitation_mm", 0.0) or 0.0) for p in all_points[:4]),
+            good_value=0.2,
+            bad_value=2.0,
+        ) < 0.6:
+            risks.append("recent rain may leave courts slick")
     else:
         if gust > profile.max_gust_kmh * 0.65:
             risks.append("summit wind may be uncomfortable or exposed")
@@ -286,6 +330,8 @@ def build_recommendation(profile: ActivityProfile, point: dict, rating: dict, ri
 
     if profile.key == "golf":
         action = "Book or keep the tee time" if score >= 75 else "Consider a different tee time"
+    elif profile.key == "tennis":
+        action = "Keep the court time" if score >= 75 else "Consider a different court time or indoor court"
     else:
         action = "Start early and bring layers" if score >= 75 else "Shorten the route or pick a lower-risk window"
 
@@ -328,6 +374,22 @@ def build_action_plan(profile: ActivityProfile, point: dict, rating: dict, risks
             gear.append("Use sunscreen, sunglasses, and a brimmed hat")
         if score < 45:
             timing.append("Look for a later tee time with lower rain or wind")
+    elif profile.key == "tennis":
+        timing.append("Keep the court time inside {}".format(best_window) if best_window else "Keep the selected court time")
+        if wind > profile.max_wind_kmh * 0.65 or gust > profile.max_gust_kmh * 0.65:
+            timing.append("Expect wind to affect tosses, lobs, and high balls")
+            risk_mitigation.append("Favor higher-margin shots and avoid overhitting into gusts")
+        if precip > 0.05:
+            gear.append("Bring a towel, extra grip tape, and shoes with reliable traction")
+            risk_mitigation.append("Check court surface for slick spots before full-speed movement")
+        if temp > profile.max_temp_c - 3:
+            gear.append("Bring extra water and cooling towel")
+        elif temp < profile.min_temp_c + 3:
+            gear.append("Bring a warm-up layer for changeovers")
+        if uv_index is not None and float(uv_index) >= 3:
+            gear.append("Use sunscreen, sunglasses, and a brimmed hat")
+        if score < 45:
+            timing.append("Look for a drier, calmer court time or an indoor court")
     else:
         timing.append("Start at the beginning of {}".format(best_window) if best_window else "Start at the selected time")
         if gust > profile.max_gust_kmh * 0.65:

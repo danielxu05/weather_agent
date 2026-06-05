@@ -5,6 +5,7 @@ import logging
 import math
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional
 
 from .activity import ACTIVITY_PROFILES, build_action_plan, choose_requested_window, normalize_activity
@@ -16,6 +17,8 @@ from .recommendation import generate_recommendation
 
 
 LOGGER = logging.getLogger(__name__)
+HEATMAP_MAX_WORKERS = 6
+NEARBY_MAX_DISTANCE_KM = 250.0
 
 
 WEEKDAYS = {
@@ -262,6 +265,17 @@ def _aggregate_weather_with_cache(location: dict, target_time: datetime.datetime
     return weather
 
 
+def warm_weather_cache(location_query: str, target_time_text: str) -> dict:
+    target_time = parse_target_datetime(target_time_text)
+    location, destination_cached = _resolve_destination(location_query)
+    weather = _aggregate_weather_with_cache(location, target_time)
+    return {
+        "location": location,
+        "destination_cache_hit": destination_cached,
+        "weather_cache_hit": bool(weather.get("sources", {}).get("cached")),
+    }
+
+
 def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4, endpoint: str = "plan") -> dict:
     started = time.perf_counter()
     finish_request = timed_event("forecast_request", destination=location_query, activityType=activity_text)
@@ -420,7 +434,9 @@ def _nearby_activity_locations(center: dict, activity_key: str, limit: int = 12)
         candidates.append(location)
 
     if candidates:
-        return sorted(candidates, key=lambda item: item["distance_km"])[:limit]
+        sorted_candidates = sorted(candidates, key=lambda item: item["distance_km"])
+        nearby = [item for item in sorted_candidates if float(item["distance_km"]) <= NEARBY_MAX_DISTANCE_KM]
+        return (nearby or sorted_candidates)[:limit]
 
     fallback = []
     for location in list_known_locations():
@@ -432,50 +448,83 @@ def _nearby_activity_locations(center: dict, activity_key: str, limit: int = 12)
     return sorted(fallback, key=lambda item: item["distance_km"])[:limit]
 
 
+def nearby_activity_locations_response(location_query: str, activity_text: str, limit: int = 12) -> dict:
+    activity_key = normalize_activity(activity_text)
+    center = _resolve_destination(location_query)[0] if location_query else {"name": "Seattle", "latitude": 47.6062, "longitude": -122.3321}
+    locations = _nearby_activity_locations(center, activity_key, limit=limit)
+    return {
+        "activity": activity_key,
+        "count": len(locations),
+        "center": {
+            "name": center.get("name"),
+            "latitude": center.get("latitude"),
+            "longitude": center.get("longitude"),
+        },
+        "points": [
+            {
+                "name": location["name"],
+                "category": location.get("category"),
+                "latitude": location.get("latitude"),
+                "longitude": location.get("longitude"),
+                "distance_km": location.get("distance_km"),
+            }
+            for location in locations
+        ],
+    }
+
+
+def _score_heatmap_location(location: dict, profile, target_time: datetime.datetime, window_hours: int) -> dict:
+    weather = _aggregate_weather_with_cache(location, target_time)
+    best = choose_requested_window(weather["hourly"], profile, target_time, window_hours=window_hours)
+    selected = best["point"]
+    return {
+        "name": location["name"],
+        "category": location["category"],
+        "latitude": location["latitude"],
+        "longitude": location["longitude"],
+        "distance_km": location.get("distance_km"),
+        "score": best["rating"]["score"],
+        "decision": best["decision"],
+        "best_window": best["best_window"],
+        "selected_time": selected["time"].isoformat(),
+        "temperature_c": selected.get("temperature_c"),
+        "precipitation_mm": selected.get("precipitation_mm"),
+        "wind_speed_kmh": selected.get("wind_speed_kmh"),
+        "wind_gust_kmh": selected.get("wind_gust_kmh"),
+        "risks": best.get("risks", [])[:3],
+        "cached": bool(weather.get("sources", {}).get("cached")),
+    }
+
+
 def score_location_heatmap(target_time_text: str, activity_text: str, window_hours: int = 4, location_query: Optional[str] = None) -> dict:
     activity_key = normalize_activity(activity_text)
     profile = ACTIVITY_PROFILES[activity_key]
     target_time = parse_target_datetime(target_time_text)
-    start = (target_time.date() - datetime.timedelta(days=1)).isoformat()
-    end = (target_time.date() + datetime.timedelta(days=1)).isoformat()
     center = _resolve_destination(location_query)[0] if location_query else {"name": "Seattle", "latitude": 47.6062, "longitude": -122.3321}
     locations = _nearby_activity_locations(center, activity_key)
 
     points = []
-    for location in locations:
-        try:
-            weather = aggregate_weather(location, start, end)
-            best = choose_requested_window(weather["hourly"], profile, target_time, window_hours=window_hours)
-            selected = best["point"]
-            points.append(
-                {
-                    "name": location["name"],
-                    "category": location["category"],
-                    "latitude": location["latitude"],
-                    "longitude": location["longitude"],
-                    "distance_km": location.get("distance_km"),
-                    "score": best["rating"]["score"],
-                    "decision": best["decision"],
-                    "best_window": best["best_window"],
-                    "selected_time": selected["time"].isoformat(),
-                    "temperature_c": selected.get("temperature_c"),
-                    "precipitation_mm": selected.get("precipitation_mm"),
-                    "wind_speed_kmh": selected.get("wind_speed_kmh"),
-                    "wind_gust_kmh": selected.get("wind_gust_kmh"),
-                    "risks": best.get("risks", [])[:3],
-                }
-            )
-        except Exception as exc:
-            points.append(
-                {
-                    "name": location["name"],
-                    "category": location["category"],
-                    "latitude": location["latitude"],
-                    "longitude": location["longitude"],
-                    "distance_km": location.get("distance_km"),
-                    "error": str(exc),
-                }
-            )
+    workers = max(1, min(HEATMAP_MAX_WORKERS, len(locations) or 1))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        future_to_location = {
+            executor.submit(_score_heatmap_location, location, profile, target_time, window_hours): location
+            for location in locations
+        }
+        for future in as_completed(future_to_location):
+            location = future_to_location[future]
+            try:
+                points.append(future.result())
+            except Exception as exc:
+                points.append(
+                    {
+                        "name": location["name"],
+                        "category": location["category"],
+                        "latitude": location["latitude"],
+                        "longitude": location["longitude"],
+                        "distance_km": location.get("distance_km"),
+                        "error": str(exc),
+                    }
+                )
 
     valid_scores = [point["score"] for point in points if "score" in point]
     return {

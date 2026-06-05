@@ -12,7 +12,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Decision-focused outdoor weather planner.")
     parser.add_argument("--location", "-l", help="Place name, trail, course, park, or address.")
     parser.add_argument("--datetime", "--time", "-d", dest="date_time", help="Target local date/time, e.g. '2026-05-17 09:00' or 'tomorrow morning'.")
-    parser.add_argument("--activity", "-a", choices=sorted(ACTIVITY_PROFILES), help="Activity type: golf or hiking.")
+    parser.add_argument("--activity", "-a", choices=sorted(ACTIVITY_PROFILES), help="Activity type: golf, hiking, or tennis.")
     parser.add_argument("--window", "-w", type=int, default=4, help="Search window in hours around the target time.")
     parser.add_argument("--locations", action="store_true", help="List curated MVP locations.")
     return parser.parse_args()
@@ -22,7 +22,7 @@ def prompt_for_missing(args: argparse.Namespace) -> argparse.Namespace:
     if not args.location:
         args.location = input("Where are you going? ").strip()
     if not args.activity:
-        args.activity = input("What activity? (golf/hiking) ").strip().lower()
+        args.activity = input("What activity? (golf/hiking/tennis) ").strip().lower()
     if not args.date_time:
         args.date_time = input("What time? ").strip()
     return args

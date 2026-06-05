@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from .cache import log_user_feedback
 from .locations import list_known_locations
 from .destination_search import refresh_destination_index, suggest_destinations, warm_destination_index
-from .service import forecast_api_response, plan_activity, score_location_heatmap
+from .service import forecast_api_response, nearby_activity_locations_response, plan_activity, score_location_heatmap
 
 
 class ActivityPlanRequest(BaseModel):
@@ -26,11 +27,29 @@ class HeatmapRequest(BaseModel):
     window_hours: Optional[int] = Field(4, ge=1, le=12)
 
 
+class NearbyLocationsRequest(BaseModel):
+    location: Optional[str] = Field(None, example="Mount Si")
+    activity: str = Field(..., example="hiking")
+    limit: Optional[int] = Field(12, ge=1, le=20)
+
+
 class ForecastRequest(BaseModel):
     destination: str = Field(..., min_length=1, example="Yosemite National Park")
     activityType: str = Field(..., min_length=1, example="hiking")
     startTime: str = Field(..., min_length=1, example="2026-05-23T08:00:00-07:00")
     endTime: Optional[str] = Field(None, example="2026-05-23T14:00:00-07:00")
+
+
+class FeedbackRequest(BaseModel):
+    feedback_type: Literal["general", "bug", "idea", "wrong_weather"] = Field("general")
+    message: str = Field(..., min_length=3, max_length=2000)
+    email: Optional[str] = Field(None, max_length=254)
+    rating: Optional[int] = Field(None, ge=1, le=5)
+    location: Optional[str] = Field(None, max_length=200)
+    activity: Optional[str] = Field(None, max_length=40)
+    time: Optional[str] = Field(None, max_length=120)
+    window_hours: Optional[int] = Field(None, ge=1, le=12)
+    page_url: Optional[str] = Field(None, max_length=500)
 
 
 app = FastAPI(
@@ -93,6 +112,30 @@ def homepage() -> HTMLResponse:
       gap: 24px;
       align-items: end;
       margin-bottom: 20px;
+    }
+    .header-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex: 0 0 auto;
+    }
+    .feedback-link {
+      display: inline-grid;
+      place-items: center;
+      min-height: 40px;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--accent-dark);
+      font-size: 0.9rem;
+      font-weight: 800;
+      text-decoration: none;
+      box-shadow: 0 1px 0 rgb(23 33 27 / 4%);
+    }
+    .feedback-link:hover {
+      background: var(--state-soft);
+      color: var(--state);
     }
     h1 {
       margin: 0 0 8px;
@@ -792,6 +835,7 @@ def homepage() -> HTMLResponse:
     .leaflet-popup-content { font: 13px/1.4 system-ui, sans-serif; }
     @media (max-width: 900px) {
       header, .top-grid, .lower-grid, .analysis-grid { grid-template-columns: 1fr; display: grid; }
+      .header-actions { justify-content: flex-start; }
       form { grid-template-columns: 1fr 1fr; }
       .metric-grid, .weather-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .hero-meta { grid-template-columns: 1fr; }
@@ -823,19 +867,23 @@ def homepage() -> HTMLResponse:
         <h1>Plan With Weather</h1>
         <p>Plan your next outdoor window with weather-aware guidance, nearby options, and clear go/no-go recommendations.</p>
       </div>
+      <nav class="header-actions" aria-label="Feedback">
+        <a class="feedback-link" href="/feedback">Feedback</a>
+      </nav>
     </header>
 
     <form id="planner">
       <label class="location-field">
         Where are you going?
-        <input name="location" value="Mount Si" autocomplete="off" aria-autocomplete="list" aria-controls="destinationSuggestions" />
+        <input name="location" placeholder="Search a trail, park, course, or address" autocomplete="off" aria-autocomplete="list" aria-controls="destinationSuggestions" />
         <div id="destinationSuggestions" class="suggestion-dropdown" role="listbox"></div>
       </label>
       <label>
         What activity?
         <select name="activity">
-          <option value="hiking">Hiking</option>
           <option value="golf">Golf</option>
+          <option value="hiking">Hiking</option>
+          <option value="tennis">Tennis</option>
         </select>
       </label>
       <label class="time-field">
@@ -969,19 +1017,13 @@ def homepage() -> HTMLResponse:
           <h2 id="trendPopoverTitle">Window Trend</h2>
           <small id="timelineSummary">Hover a metric card to preview its trend</small>
         </div>
-        <div class="chart-legend">
-          <span><i class="legend-line" style="--color:#a12828"></i>Temp</span>
-          <span><i class="legend-line" style="--color:#1f7a4d"></i>Wind</span>
-          <span><i class="legend-line" style="--color:#bc7a00"></i>Gusts</span>
-          <span><i class="legend-line" style="--color:#6d5bd0"></i>UV</span>
-          <span><i class="legend-bar"></i>Rain</span>
-        </div>
       </div>
       <div class="panel-body chart-wrap">
         <canvas id="timelineChart" width="1000" height="230"></canvas>
         <div id="timelineTooltip" class="chart-tooltip"></div>
       </div>
     </div>
+
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -1165,14 +1207,17 @@ def homepage() -> HTMLResponse:
       hideDestinationSuggestions();
       const requestId = ++requestSeq;
       error.style.display = "none";
-      resetDashboardLoading();
       dashboard.style.display = "grid";
+      resetDashboardLoading();
       button.disabled = true;
       button.textContent = "Checking";
 
       const data = Object.fromEntries(new FormData(form).entries());
       data.window_hours = Number(data.window_hours || 4);
 
+      const nearbyPromise = fetchJson("/api/nearby-locations", { location: data.location, activity: data.activity, limit: 12 })
+        .then((payload) => ({ payload }))
+        .catch((err) => ({ err }));
       const heatmapPromise = fetchJson("/heatmap", { location: data.location, activity: data.activity, time: data.time, window_hours: data.window_hours })
         .then((payload) => ({ payload }))
         .catch((err) => ({ err }));
@@ -1186,8 +1231,19 @@ def homepage() -> HTMLResponse:
         setTimeout(() => {
           map && map.invalidateSize();
         }, 50);
+        renderHeatmapShell(planResponse.location, data.activity);
         button.disabled = false;
         button.textContent = "Check";
+
+        try {
+          const nearbyResult = await nearbyPromise;
+          if (requestId !== requestSeq) return;
+          if (!nearbyResult.err) {
+            renderNearbyHeatmap(nearbyResult.payload, planResponse.location);
+          }
+        } catch (nearbyErr) {
+          if (requestId !== requestSeq) return;
+        }
 
         try {
           const heatmapResult = await heatmapPromise;
@@ -1641,15 +1697,93 @@ def homepage() -> HTMLResponse:
     }
 
     function renderHeatmapLoading() {
-      document.querySelector("#heatmapSummary").textContent = "Loading location heatmap...";
+      document.querySelector("#heatmapSummary").textContent = "Loading map...";
       const mapList = document.querySelector("#mapList");
       mapList.replaceChildren();
       const item = document.createElement("div");
       item.className = "map-item";
-      item.innerHTML = `<span>Loading nearby locations<small>Heatmap scores are calculated separately</small></span>`;
+      item.innerHTML = `<span>Preparing nearby locations<small>Scores load after the forecast check</small></span>`;
       mapList.appendChild(item);
+      if (typeof L !== "undefined") {
+        ensureMap();
+        map.setView([47.6062, -122.3321], 9, { animate: false });
+        setTimeout(() => map.invalidateSize(), 0);
+      }
       if (markerLayer) markerLayer.clearLayers();
       if (pinLayer) pinLayer.clearLayers();
+    }
+
+    function renderHeatmapShell(selectedLocation, activity) {
+      if (typeof L === "undefined") return;
+      ensureMap();
+      markerLayer.clearLayers();
+      pinLayer.clearLayers();
+      addDropPin(selectedLocation);
+      centerMapOnSearch(selectedLocation, activity);
+      setTimeout(() => map.invalidateSize(), 0);
+      document.querySelector("#heatmapSummary").textContent = "Loading nearby locations...";
+    }
+
+    function renderNearbyHeatmap(payload, selectedLocation) {
+      if (typeof L === "undefined") {
+        renderNearbyFallbackMap(payload, selectedLocation);
+        return;
+      }
+      ensureMap();
+      markerLayer.clearLayers();
+      pinLayer.clearLayers();
+      const points = payload.points || [];
+      points.forEach((point) => {
+        const marker = L.circleMarker([point.latitude, point.longitude], {
+          radius: 8,
+          color: "#657069",
+          fillColor: "#657069",
+          fillOpacity: point.name === selectedLocation.name ? 0.54 : 0.28,
+          weight: point.name === selectedLocation.name ? 3 : 1,
+        });
+        marker.bindPopup(`
+          <strong>${point.name}</strong><br>
+          Scoring forecast...<br>
+          ${point.distance_km === undefined ? "" : `${fmt(point.distance_km, 1)} km away`}
+        `);
+        marker.addTo(markerLayer);
+      });
+      addDropPin(selectedLocation);
+      centerMapOnSearch(selectedLocation, payload.activity);
+      document.querySelector("#heatmapSummary").textContent = `${payload.count} nearby ${payload.activity} locations | scoring weather...`;
+      renderPendingMapList(payload);
+    }
+
+    function renderNearbyFallbackMap(payload, selectedLocation) {
+      const mapEl = document.querySelector("#map");
+      mapEl.className = "fallback-map";
+      mapEl.replaceChildren();
+      const centerLat = Number(selectedLocation.latitude);
+      const centerLon = Number(selectedLocation.longitude);
+      const latSpan = 0.55;
+      const lonSpan = 0.85;
+      (payload.points || []).forEach((point) => {
+        const x = clampPercent(50 + ((point.longitude - centerLon) / lonSpan) * 80);
+        const y = clampPercent(50 - ((point.latitude - centerLat) / latSpan) * 80);
+        const bubble = document.createElement("button");
+        bubble.type = "button";
+        bubble.className = "bubble";
+        bubble.style.left = `${x}%`;
+        bubble.style.top = `${y}%`;
+        bubble.style.setProperty("--size", "34px");
+        bubble.style.setProperty("--color", "#657069");
+        bubble.title = `${point.name}: scoring forecast`;
+        bubble.textContent = "...";
+        mapEl.appendChild(bubble);
+      });
+      const pin = document.createElement("span");
+      pin.className = "fallback-pin";
+      pin.title = `Searched: ${selectedLocation.name}`;
+      pin.style.setProperty("--x", `50%`);
+      pin.style.setProperty("--y", `50%`);
+      mapEl.appendChild(pin);
+      document.querySelector("#heatmapSummary").textContent = `${payload.count} nearby ${payload.activity} locations | scoring weather...`;
+      renderPendingMapList(payload);
     }
 
     function renderHeatmapError(err) {
@@ -1755,7 +1889,7 @@ def homepage() -> HTMLResponse:
 
     function centerMapOnSearch(location, activity) {
       if (!location || location.latitude === undefined || location.longitude === undefined) return;
-      const zoom = activity === "golf" ? 11 : 10;
+      const zoom = activity === "golf" ? 11 : activity === "tennis" ? 13 : 10;
       map.setView([location.latitude, location.longitude], zoom, { animate: false });
     }
 
@@ -1774,6 +1908,17 @@ def homepage() -> HTMLResponse:
         } else {
           item.innerHTML = `<span>${point.name}<small>${point.decision} | ${point.best_window}</small></span><strong style="color:${scoreColor(point.score)}">${point.score}</strong>`;
         }
+        mapList.appendChild(item);
+      });
+    }
+
+    function renderPendingMapList(payload) {
+      const mapList = document.querySelector("#mapList");
+      mapList.replaceChildren();
+      (payload.points || []).forEach((point) => {
+        const item = document.createElement("div");
+        item.className = "map-item";
+        item.innerHTML = `<span>${point.name}<small>${point.distance_km === undefined ? "Scoring forecast" : `${fmt(point.distance_km, 1)} km away | scoring forecast`}</small></span><strong>...</strong>`;
         mapList.appendChild(item);
       });
     }
@@ -1890,6 +2035,280 @@ def health() -> dict:
     return {"status": "ok"}
 
 
+@app.get("/feedback", response_class=HTMLResponse)
+def feedback_page() -> HTMLResponse:
+    return HTMLResponse(
+        content="""
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Feedback | Plan With Weather</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7f2;
+      --ink: #17211b;
+      --muted: #657069;
+      --line: #d9ded7;
+      --panel: #ffffff;
+      --accent: #1f7a4d;
+      --accent-dark: #16583a;
+      --red: #a12828;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        linear-gradient(180deg, #ffffff 0, var(--bg) 340px),
+        var(--bg);
+      color: var(--ink);
+      font: 16px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    main {
+      width: min(760px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 28px 0 48px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      gap: 18px;
+      align-items: end;
+      margin-bottom: 20px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(2rem, 5vw, 3.75rem);
+      line-height: 1;
+      letter-spacing: 0;
+    }
+    p {
+      margin: 0;
+      color: var(--muted);
+      max-width: 620px;
+    }
+    a {
+      color: var(--accent-dark);
+      font-weight: 800;
+      text-decoration: none;
+    }
+    .back-link {
+      min-height: 40px;
+      display: inline-grid;
+      place-items: center;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      white-space: nowrap;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: 0 1px 0 rgb(23 33 27 / 4%);
+    }
+    .panel-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 14px;
+      align-items: center;
+      padding: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    .panel-title h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      line-height: 1.15;
+      letter-spacing: 0;
+    }
+    .panel-title small {
+      color: var(--muted);
+      font-weight: 650;
+    }
+    form {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      padding: 16px;
+    }
+    label {
+      display: grid;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 650;
+    }
+    input, select, textarea, button {
+      width: 100%;
+      border-radius: 6px;
+      font: inherit;
+    }
+    input, select, textarea {
+      border: 1px solid var(--line);
+      padding: 0 12px;
+      background: #fff;
+      color: var(--ink);
+    }
+    input, select, button {
+      min-height: 44px;
+    }
+    textarea {
+      min-height: 180px;
+      padding: 10px 12px;
+      resize: vertical;
+    }
+    button {
+      border: 0;
+      padding: 0 16px;
+      background: var(--accent);
+      color: white;
+      font-weight: 750;
+      cursor: pointer;
+    }
+    button:hover { background: var(--accent-dark); }
+    button:disabled { opacity: 0.65; cursor: wait; }
+    .wide { grid-column: 1 / -1; }
+    .actions {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      align-items: center;
+    }
+    .status {
+      min-height: 22px;
+      color: var(--muted);
+      font-weight: 650;
+    }
+    .status.is-error { color: var(--red); }
+    .status.is-success { color: var(--accent-dark); }
+    @media (max-width: 640px) {
+      header, form, .actions { grid-template-columns: 1fr; display: grid; }
+      .back-link { justify-self: start; }
+    }
+  </style>
+  <script>
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+  </script>
+  <script defer src="/_vercel/insights/script.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>Feedback</h1>
+        <p>Tell us what was confusing, inaccurate, slow, or missing.</p>
+      </div>
+      <a class="back-link" href="/">Back to planner</a>
+    </header>
+
+    <section class="panel" aria-labelledby="feedbackTitle">
+      <div class="panel-title">
+        <div>
+          <h2 id="feedbackTitle">Plan With Weather</h2>
+          <small>Feedback goes straight into the product backlog</small>
+        </div>
+      </div>
+      <form id="feedbackForm">
+        <label>
+          Type
+          <select name="feedback_type">
+            <option value="general">General</option>
+            <option value="bug">Bug</option>
+            <option value="wrong_weather">Weather looks wrong</option>
+            <option value="idea">Idea</option>
+          </select>
+        </label>
+        <label>
+          Rating
+          <select name="rating">
+            <option value="">No rating</option>
+            <option value="5">5 - Great</option>
+            <option value="4">4 - Good</option>
+            <option value="3">3 - Mixed</option>
+            <option value="2">2 - Rough</option>
+            <option value="1">1 - Bad</option>
+          </select>
+        </label>
+        <label>
+          Location
+          <input name="location" autocomplete="off" placeholder="Optional" />
+        </label>
+        <label>
+          Email
+          <input name="email" type="email" autocomplete="email" placeholder="Optional" />
+        </label>
+        <label class="wide">
+          Message
+          <textarea name="message" maxlength="2000" placeholder="What should be better?"></textarea>
+        </label>
+        <div class="actions">
+          <div id="feedbackStatus" class="status" aria-live="polite"></div>
+          <button type="submit">Send feedback</button>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script>
+    const form = document.querySelector("#feedbackForm");
+    const status = document.querySelector("#feedbackStatus");
+    const button = form.querySelector("button");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      status.classList.remove("is-error", "is-success");
+      status.textContent = "";
+      button.disabled = true;
+      button.textContent = "Sending";
+
+      const formData = Object.fromEntries(new FormData(form).entries());
+      const payload = {
+        feedback_type: formData.feedback_type || "general",
+        message: String(formData.message || "").trim(),
+        email: String(formData.email || "").trim() || null,
+        rating: formData.rating ? Number(formData.rating) : null,
+        location: String(formData.location || "").trim() || null,
+        page_url: window.location.href,
+      };
+
+      try {
+        const response = await fetch("/api/feedback", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          throw new Error(body.detail || "Could not send feedback.");
+        }
+        status.textContent = "Thanks, feedback sent.";
+        status.classList.add("is-success");
+        form.elements.message.value = "";
+      } catch (err) {
+        status.textContent = err.message || "Could not send feedback.";
+        status.classList.add("is-error");
+      } finally {
+        button.disabled = false;
+        button.textContent = "Send feedback";
+      }
+    });
+  </script>
+</body>
+</html>
+""",
+        headers={
+            "Cache-Control": "no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
+
+
 @app.get("/locations")
 def locations() -> dict:
     return {"locations": list_known_locations()}
@@ -1907,6 +2326,29 @@ def refresh_destinations(x_admin_token: Optional[str] = Header(None)) -> dict:
         raise HTTPException(status_code=403, detail="Forbidden")
     refresh_destination_index(rebuild=True)
     return {"status": "ok"}
+
+
+@app.post("/api/feedback")
+def submit_feedback(request: FeedbackRequest, user_agent: Optional[str] = Header(None)) -> dict:
+    payload = request.model_dump()
+    payload["user_agent"] = user_agent
+    if not log_user_feedback(payload):
+        raise HTTPException(status_code=502, detail="Could not save feedback. Please try again later.")
+    return {"status": "ok"}
+
+
+@app.post("/api/nearby-locations")
+def nearby_locations(request: NearbyLocationsRequest) -> dict:
+    try:
+        return nearby_activity_locations_response(
+            location_query=request.location or "",
+            activity_text=request.activity,
+            limit=request.limit or 12,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        raise HTTPException(status_code=502, detail="Nearby locations are temporarily unavailable. Please try again later.")
 
 
 @app.post("/plan")
