@@ -7,9 +7,10 @@ cd "$ROOT_DIR"
 PYTHON_BIN="${PYTHON_BIN:-.venv/bin/python}"
 DRY_RUN=0
 LIMIT=0
+CHINA_ONLY=0
 
 usage() {
-  echo "Usage: scripts/backfill_world_golf_courses.sh [--dry-run] [--limit N]"
+  echo "Usage: scripts/backfill_world_golf_courses.sh [--dry-run] [--limit N] [--china-only]"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -21,6 +22,10 @@ while [[ $# -gt 0 ]]; do
     --limit)
       LIMIT="${2:?Missing value for --limit}"
       shift 2
+      ;;
+    --china-only)
+      CHINA_ONLY=1
+      shift
       ;;
     -h|--help)
       usage
@@ -80,6 +85,34 @@ CENTERS=(
   "Kiawah Island|32.6082|-80.0848|45|US|SC|America/New_York"
   "Pinehurst|35.1954|-79.4695|45|US|NC|America/New_York"
 )
+
+CHINA_CENTERS=(
+  "Beijing|39.9042|116.4074|90|CN|Beijing|Asia/Shanghai"
+  "Shanghai|31.2304|121.4737|90|CN|Shanghai|Asia/Shanghai"
+  "Guangzhou|23.1291|113.2644|90|CN|Guangdong|Asia/Shanghai"
+  "Shenzhen|22.5431|114.0579|80|CN|Guangdong|Asia/Shanghai"
+  "Dongguan|23.0207|113.7518|70|CN|Guangdong|Asia/Shanghai"
+  "Foshan|23.0215|113.1214|70|CN|Guangdong|Asia/Shanghai"
+  "Chengdu|30.5728|104.0668|90|CN|Sichuan|Asia/Shanghai"
+  "Chongqing|29.5630|106.5516|90|CN|Chongqing|Asia/Shanghai"
+  "Hangzhou|30.2741|120.1551|80|CN|Zhejiang|Asia/Shanghai"
+  "Suzhou|31.2989|120.5853|70|CN|Jiangsu|Asia/Shanghai"
+  "Nanjing|32.0603|118.7969|80|CN|Jiangsu|Asia/Shanghai"
+  "Wuhan|30.5928|114.3055|90|CN|Hubei|Asia/Shanghai"
+  "Xi'an|34.3416|108.9398|80|CN|Shaanxi|Asia/Shanghai"
+  "Tianjin|39.3434|117.3616|80|CN|Tianjin|Asia/Shanghai"
+  "Qingdao|36.0671|120.3826|80|CN|Shandong|Asia/Shanghai"
+  "Dalian|38.9140|121.6147|80|CN|Liaoning|Asia/Shanghai"
+  "Shenyang|41.8057|123.4315|80|CN|Liaoning|Asia/Shanghai"
+  "Kunming|25.0389|102.7183|90|CN|Yunnan|Asia/Shanghai"
+  "Xiamen|24.4798|118.0894|70|CN|Fujian|Asia/Shanghai"
+  "Haikou|20.0440|110.1999|80|CN|Hainan|Asia/Shanghai"
+  "Sanya|18.2528|109.5119|90|CN|Hainan|Asia/Shanghai"
+)
+
+if [[ "$CHINA_ONLY" -eq 1 ]]; then
+  CENTERS=("${CHINA_CENTERS[@]}")
+fi
 
 count=0
 failures=0

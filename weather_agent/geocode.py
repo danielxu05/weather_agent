@@ -34,31 +34,36 @@ def geocode_place(place: str, allow_external: bool = True) -> dict:
 
     last_error = None
     for term in _search_terms(place):
-        try:
-            response = requests.get(GEOCODING_URL, params={"name": term, "count": 5, "language": "en"}, timeout=REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-            data = response.json()
-        except requests.RequestException as exc:
-            last_error = exc
-            continue
+        for language in ("en", "zh"):
+            try:
+                response = requests.get(
+                    GEOCODING_URL,
+                    params={"name": term, "count": 5, "language": language},
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                )
+                response.raise_for_status()
+                data = response.json()
+            except requests.RequestException as exc:
+                last_error = exc
+                continue
 
-        results = data.get("results")
-        if results:
-            best = results[0]
-            return {
-                "name": best.get("name"),
-                "category": "general",
-                "country": best.get("country"),
-                "latitude": best.get("latitude"),
-                "longitude": best.get("longitude"),
-                "timezone": best.get("timezone", "UTC"),
-                "admin1": best.get("admin1"),
-                "city": best.get("name"),
-                "state": best.get("admin1"),
-                "elevation_m": best.get("elevation"),
-                "terrain": "general",
-                "resolver": "open_meteo_geocoding",
-            }
+            results = data.get("results")
+            if results:
+                best = results[0]
+                return {
+                    "name": best.get("name"),
+                    "category": "general",
+                    "country": best.get("country"),
+                    "latitude": best.get("latitude"),
+                    "longitude": best.get("longitude"),
+                    "timezone": best.get("timezone", "UTC"),
+                    "admin1": best.get("admin1"),
+                    "city": best.get("name"),
+                    "state": best.get("admin1"),
+                    "elevation_m": best.get("elevation"),
+                    "terrain": "general",
+                    "resolver": "open_meteo_geocoding",
+                }
 
     if last_error:
         raise ValueError("Could not geocode '{}': {}".format(place, last_error))

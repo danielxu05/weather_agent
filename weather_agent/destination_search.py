@@ -13,7 +13,7 @@ from .locations import list_known_locations
 INDEX_TTL_SECONDS = int(os.getenv("DESTINATION_INDEX_TTL_SECONDS", str(24 * 60 * 60)))
 MAX_PREFIX_LENGTH = 48
 
-_TOKEN_RE = re.compile(r"[^a-z0-9]+")
+_TOKEN_RE = re.compile(r"[^\w]+", re.UNICODE)
 _INDEX_CACHE: tuple[float, "DestinationSuggestionIndex"] | None = None
 
 
