@@ -8,6 +8,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .cache import log_user_feedback
+from .i18n import normalize_language, translate_error
 from .locations import list_known_locations
 from .destination_search import refresh_destination_index, suggest_destinations, warm_destination_index
 from .service import forecast_api_response, nearby_activity_locations_response, plan_activity, score_location_heatmap
@@ -18,6 +19,7 @@ class ActivityPlanRequest(BaseModel):
     time: str = Field(..., example="Saturday 7am")
     activity: str = Field(..., example="hiking")
     window_hours: Optional[int] = Field(4, ge=1, le=12)
+    language: Optional[Literal["en", "zh"]] = Field(None)
 
 
 class HeatmapRequest(BaseModel):
@@ -25,12 +27,14 @@ class HeatmapRequest(BaseModel):
     time: str = Field(..., example="2026-05-17 4:00 PM")
     activity: str = Field(..., example="hiking")
     window_hours: Optional[int] = Field(4, ge=1, le=12)
+    language: Optional[Literal["en", "zh"]] = Field(None)
 
 
 class NearbyLocationsRequest(BaseModel):
     location: Optional[str] = Field(None, example="Mount Si")
     activity: str = Field(..., example="hiking")
     limit: Optional[int] = Field(12, ge=1, le=20)
+    language: Optional[Literal["en", "zh"]] = Field(None)
 
 
 class ForecastRequest(BaseModel):
@@ -38,6 +42,7 @@ class ForecastRequest(BaseModel):
     activityType: str = Field(..., min_length=1, example="hiking")
     startTime: str = Field(..., min_length=1, example="2026-05-23T08:00:00-07:00")
     endTime: Optional[str] = Field(None, example="2026-05-23T14:00:00-07:00")
+    language: Optional[Literal["en", "zh"]] = Field(None)
 
 
 class FeedbackRequest(BaseModel):
@@ -64,8 +69,32 @@ def startup() -> None:
     warm_destination_index()
 
 
+def _language_from_geo(
+    explicit_language: Optional[str] = None,
+    x_vercel_ip_country: Optional[str] = None,
+    cf_ipcountry: Optional[str] = None,
+    x_country_code: Optional[str] = None,
+) -> str:
+    if explicit_language:
+        return normalize_language(explicit_language)
+    country_codes = [x_vercel_ip_country, cf_ipcountry, x_country_code]
+    if any(isinstance(code, str) and code.strip().upper() == "CN" for code in country_codes):
+        return "zh"
+    return "en"
+
+
 @app.get("/", response_class=HTMLResponse)
-def homepage() -> HTMLResponse:
+def homepage(
+    x_vercel_ip_country: Optional[str] = Header(None, alias="X-Vercel-IP-Country"),
+    cf_ipcountry: Optional[str] = Header(None, alias="CF-IPCountry"),
+    x_country_code: Optional[str] = Header(None, alias="X-Country-Code"),
+) -> HTMLResponse:
+    if _language_from_geo(
+        x_vercel_ip_country=x_vercel_ip_country,
+        cf_ipcountry=cf_ipcountry,
+        x_country_code=x_country_code,
+    ) == "zh":
+        return homepage_zh()
     return HTMLResponse(
         content="""
 <!doctype html>
@@ -134,6 +163,56 @@ def homepage() -> HTMLResponse:
       box-shadow: 0 1px 0 rgb(23 33 27 / 4%);
     }
     .feedback-link:hover {
+      background: var(--state-soft);
+      color: var(--state);
+    }
+    .language-menu {
+      position: relative;
+    }
+    .language-button {
+      display: inline-grid;
+      place-items: center;
+      min-height: 40px;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fff;
+      color: var(--accent-dark);
+      font-size: 0.9rem;
+      font-weight: 800;
+      cursor: default;
+      box-shadow: 0 1px 0 rgb(23 33 27 / 4%);
+    }
+    .language-list {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      z-index: 1500;
+      display: none;
+      min-width: 128px;
+      padding: 6px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: rgb(255 255 255 / 98%);
+      box-shadow: 0 18px 44px rgb(23 33 27 / 16%);
+    }
+    .language-menu:hover .language-list,
+    .language-menu:focus-within .language-list {
+      display: grid;
+      gap: 4px;
+    }
+    .language-list a {
+      display: block;
+      padding: 8px 10px;
+      border-radius: 6px;
+      color: var(--ink);
+      font-size: 0.9rem;
+      font-weight: 750;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .language-list a:hover,
+    .language-list a.is-active {
       background: var(--state-soft);
       color: var(--state);
     }
@@ -868,6 +947,13 @@ def homepage() -> HTMLResponse:
         <p>Plan your next outdoor window with weather-aware guidance, nearby options, and clear go/no-go recommendations.</p>
       </div>
       <nav class="header-actions" aria-label="Feedback">
+        <div class="language-menu">
+          <button class="language-button" type="button" aria-haspopup="true">English</button>
+          <div class="language-list" role="menu">
+            <a class="is-active" href="/" role="menuitem">English</a>
+            <a href="/zh" role="menuitem">中文</a>
+          </div>
+        </div>
         <a class="feedback-link" href="/feedback">Feedback</a>
       </nav>
     </header>
@@ -1028,6 +1114,7 @@ def homepage() -> HTMLResponse:
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
+    const LANGUAGE = "en";
     const form = document.querySelector("#planner");
     const button = form.querySelector("button");
     const dashboard = document.querySelector("#dashboard");
@@ -1041,6 +1128,7 @@ def homepage() -> HTMLResponse:
     let timelineSummaryText = "Hover a metric card to isolate that trend";
     let requestSeq = 0;
     let destinationSuggestTimer = null;
+    let destinationSuggestSeq = 0;
     let activeSuggestionIndex = -1;
     let currentSuggestions = [];
     let suppressNextTimePicker = false;
@@ -1087,15 +1175,28 @@ def homepage() -> HTMLResponse:
     }
 
     locationInput.addEventListener("focus", () => {
-      loadDestinationSuggestions(locationInput.value.trim(), 0);
+      queueDestinationSuggestions(0);
     });
 
     locationInput.addEventListener("click", () => {
-      loadDestinationSuggestions(locationInput.value.trim(), 0);
+      queueDestinationSuggestions(0);
     });
 
     locationInput.addEventListener("input", () => {
-      loadDestinationSuggestions(locationInput.value.trim(), 120);
+      queueDestinationSuggestions(120);
+    });
+
+    locationInput.addEventListener("change", () => {
+      queueDestinationSuggestions(0);
+    });
+
+    locationInput.addEventListener("compositionend", () => {
+      queueDestinationSuggestions(0);
+    });
+
+    locationInput.addEventListener("keyup", (event) => {
+      if (["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) return;
+      queueDestinationSuggestions(80);
     });
 
     locationInput.addEventListener("keydown", (event) => {
@@ -1120,16 +1221,28 @@ def homepage() -> HTMLResponse:
       }
     });
 
+    function queueDestinationSuggestions(delay = 120) {
+      loadDestinationSuggestions(locationInput.value.trim(), delay);
+    }
+
     async function loadDestinationSuggestions(query, delay = 0) {
       window.clearTimeout(destinationSuggestTimer);
+      const requestId = ++destinationSuggestSeq;
       const normalized = query.trim();
+      if (!normalized) {
+        renderDestinationSuggestions([]);
+        return;
+      }
       const request = async () => {
         try {
-          const response = await fetch(`/api/destinations/suggest?q=${encodeURIComponent(normalized)}&limit=8`);
+          const activity = encodeURIComponent(form.elements.activity.value || "");
+          const response = await fetch(`/api/destinations/suggest?q=${encodeURIComponent(normalized)}&limit=8&activity=${activity}`);
           if (!response.ok) return;
           const payload = await response.json();
+          if (requestId !== destinationSuggestSeq) return;
           renderDestinationSuggestions(payload.suggestions || []);
         } catch (err) {
+          if (requestId !== destinationSuggestSeq) return;
           renderDestinationSuggestions([]);
         }
       };
@@ -1214,6 +1327,7 @@ def homepage() -> HTMLResponse:
 
       const data = Object.fromEntries(new FormData(form).entries());
       data.window_hours = Number(data.window_hours || 4);
+      data.language = LANGUAGE;
 
       const nearbyPromise = fetchJson("/api/nearby-locations", { location: data.location, activity: data.activity, limit: 12 })
         .then((payload) => ({ payload }))
@@ -1310,10 +1424,12 @@ def homepage() -> HTMLResponse:
       const weather = payload.weather;
       const score = Number(payload.score || 0);
       applyDecisionTheme(payload.decision);
-      document.querySelector("#decision").textContent = payload.decision;
+      document.querySelector("#decision").textContent = payload.decision_label || payload.decision;
       document.querySelector("#score").textContent = `${score}`;
       document.querySelector("#scoreRing").style.setProperty("--score-deg", `${score * 3.6}deg`);
-      document.querySelector("#summary").textContent = `${payload.activity} readiness for the selected window`;
+      document.querySelector("#summary").textContent = LANGUAGE === "zh"
+        ? `${payload.activity_label || activityName(payload.activity)}活动适合度`
+        : `${payload.activity} readiness for the selected window`;
       document.querySelector("#heroLocation").textContent = payload.location.name;
       document.querySelector("#recommendation").textContent = payload.recommendation;
       document.querySelector("#metricTemp").textContent = `${fmt(weather.temperature_c, 1)} C`;
@@ -1325,7 +1441,9 @@ def homepage() -> HTMLResponse:
       document.querySelector("#metricUv").textContent = weather.uv_index === null || weather.uv_index === undefined ? "--" : fmt(weather.uv_index, 1);
       document.querySelector("#selectedTime").textContent = shortTime(payload.selected_time);
       document.querySelector("#bestWindow").textContent = payload.best_window;
-      document.querySelector("#componentLabel").textContent = `${payload.activity} scoring`;
+      document.querySelector("#componentLabel").textContent = LANGUAGE === "zh"
+        ? `${payload.activity_label || activityName(payload.activity)}评分`
+        : `${payload.activity} scoring`;
       timelineSummaryText = `${payload.timeline.length} hourly points during ${payload.best_window}`;
       document.querySelector("#timelineSummary").textContent = timelineSummaryText;
       renderActionPlan(payload.action_plan);
@@ -1346,7 +1464,7 @@ def homepage() -> HTMLResponse:
         const row = document.createElement("div");
         row.className = "bar-row";
         row.innerHTML = `
-          <span>${labelize(name)}</span>
+          <span>${payload.component_labels?.[name] || labelize(name)}</span>
           <div class="track"><div class="fill" style="--value:${pct}%; background:${scoreColor(pct)}"></div></div>
           <span>${pct}</span>
         `;
@@ -2011,6 +2129,13 @@ def homepage() -> HTMLResponse:
       return value.replaceAll("_", " ").replace(/\\b\\w/g, (letter) => letter.toUpperCase());
     }
 
+    function activityName(value) {
+      const labels = LANGUAGE === "zh"
+        ? { golf: "高尔夫", hiking: "徒步", tennis: "网球" }
+        : { golf: "golf", hiking: "hiking", tennis: "tennis" };
+      return labels[value] || value;
+    }
+
     function escapeHtml(value) {
       return String(value || "")
         .replaceAll("&", "&amp;")
@@ -2030,13 +2155,130 @@ def homepage() -> HTMLResponse:
     )
 
 
+@app.get("/zh", response_class=HTMLResponse)
+def homepage_zh() -> HTMLResponse:
+    response = homepage()
+    html = response.body.decode("utf-8")
+    replacements = {
+        '<html lang="en">': '<html lang="zh-CN">',
+        "<title>Outdoor Weather Agent</title>": "<title>户外天气助手</title>",
+        '<nav class="header-actions" aria-label="Feedback">': '<nav class="header-actions" aria-label="反馈与语言">',
+        '<button class="language-button" type="button" aria-haspopup="true">English</button>': '<button class="language-button" type="button" aria-haspopup="true">中文</button>',
+        '<a class="is-active" href="/" role="menuitem">English</a>': '<a href="/" role="menuitem">English</a>',
+        '<a href="/zh" role="menuitem">中文</a>': '<a class="is-active" href="/zh" role="menuitem">中文</a>',
+        '<a class="feedback-link" href="/feedback">Feedback</a>': '<a class="feedback-link" href="/feedback/zh">反馈</a>',
+        "<h1>Plan With Weather</h1>": "<h1>户外天气助手</h1>",
+        "<p>Plan your next outdoor window with weather-aware guidance, nearby options, and clear go/no-go recommendations.</p>": "<p>用天气评分、附近地点和清晰行动建议，规划下一次户外活动窗口。</p>",
+        "Where are you going?": "你要去哪里？",
+        'placeholder="Search a trail, park, course, or address"': 'placeholder="搜索步道、公园、球场或地址"',
+        "What activity?": "做什么活动？",
+        '<option value="golf">Golf</option>': '<option value="golf">高尔夫</option>',
+        '<option value="hiking">Hiking</option>': '<option value="hiking">徒步</option>',
+        '<option value="tennis">Tennis</option>': '<option value="tennis">网球</option>',
+        "What time?": "什么时间？",
+        ">Pick</button>": ">选择</button>",
+        ">Cancel</button>": ">取消</button>",
+        ">Apply</button>": ">应用</button>",
+        "\n        Hours\n        <input name=\"window_hours\"": "\n        小时\n        <input name=\"window_hours\"",
+        ">Check</button>": ">查看</button>",
+        '<span class="meta-label">Location</span>': '<span class="meta-label">地点</span>',
+        '<span class="meta-label">Start</span>': '<span class="meta-label">开始</span>',
+        '<span class="meta-label">Window</span>': '<span class="meta-label">窗口</span>',
+        "<h2>Score Drivers</h2>": "<h2>评分因素</h2>",
+        '<small id="componentLabel">Activity model</small>': '<small id="componentLabel">活动模型</small>',
+        "<h2>Current Conditions</h2>": "<h2>当前天气</h2>",
+        "<small>Hover a metric to isolate the trend</small>": "<small>悬停指标可单独查看趋势</small>",
+        "<span>Temperature</span>": "<span>温度</span>",
+        "<span>Rain</span>": "<span>降雨</span>",
+        "<span>Wind</span>": "<span>风速</span>",
+        "<span>Gusts</span>": "<span>阵风</span>",
+        "<span>Visibility</span>": "<span>能见度</span>",
+        "<span>Cloud</span>": "<span>云量</span>",
+        "<span>UV Index</span>": "<span>紫外线</span>",
+        "<h2>Action Plan</h2>": "<h2>行动计划</h2>",
+        "<h3>Timing</h3>": "<h3>时间安排</h3>",
+        "<h3>Gear</h3>": "<h3>装备</h3>",
+        "<h3>Risk Handling</h3>": "<h3>风险处理</h3>",
+        ">Summary</h3>": ">摘要</h3>",
+        ">Risks</h3>": ">风险</h3>",
+        "<h2>Location Heatmap</h2>": "<h2>地点热力图</h2>",
+        '<small id="heatmapSummary">Scores for curated MVP locations</small>': '<small id="heatmapSummary">附近地点天气评分</small>',
+        "<h2 id=\"trendPopoverTitle\">Window Trend</h2>": "<h2 id=\"trendPopoverTitle\">窗口趋势</h2>",
+        '<small id="timelineSummary">Hover a metric card to preview its trend</small>': '<small id="timelineSummary">悬停指标卡片查看趋势</small>',
+        'const LANGUAGE = "en";': 'const LANGUAGE = "zh";',
+        'let timelineSummaryText = "Hover a metric card to isolate that trend";': 'let timelineSummaryText = "悬停指标卡片可单独查看趋势";',
+        'button.textContent = "Checking";': 'button.textContent = "查看中";',
+        'button.textContent = "Check";': 'button.textContent = "查看";',
+        '"Saved destination"': '"已保存地点"',
+        '"place"': '"地点"',
+        '"Request failed."': '"请求失败。"',
+        'document.querySelector("#decision").textContent = "Checking";': 'document.querySelector("#decision").textContent = "查看中";',
+        'document.querySelector("#summary").textContent = "Fetching forecast and evaluating conditions";': 'document.querySelector("#summary").textContent = "正在获取预报并评估天气";',
+        'document.querySelector("#componentLabel").textContent = "Scoring";': 'document.querySelector("#componentLabel").textContent = "评分中";',
+        "Loading score drivers": "正在加载评分因素",
+        "Forecast request in progress": "正在请求天气预报",
+        'document.querySelector("#actionPrimary").textContent = "Building action plan...";': 'document.querySelector("#actionPrimary").textContent = "正在生成行动计划...";',
+        '"Loading timing guidance."': '"正在加载时间建议。"',
+        '"Loading gear guidance."': '"正在加载装备建议。"',
+        '"Loading risk handling."': '"正在加载风险处理建议。"',
+        'document.querySelector("#recommendation").textContent = "Loading summary...";': 'document.querySelector("#recommendation").textContent = "正在加载摘要...";',
+        '"Loading risks."': '"正在加载风险。"',
+        '"No major weather risks detected in this window."': '"这个窗口内没有发现主要天气风险。"',
+        '"Review the recommendation before leaving"': '"出发前先查看建议"',
+        '"No special action needed."': '"无需特别操作。"',
+        'temperature: "Temperature"': 'temperature: "温度"',
+        'rain: "Rain"': 'rain: "降雨"',
+        'wind: "Wind"': 'wind: "风速"',
+        'gusts: "Gusts"': 'gusts: "阵风"',
+        'uv: "UV Index"': 'uv: "紫外线"',
+        'document.querySelector("#trendPopoverTitle").textContent = `${trendLabels[metric]} Trend`;': 'document.querySelector("#trendPopoverTitle").textContent = `${trendLabels[metric]}趋势`;',
+        '"No hourly timeline available for this range."': '"这个范围内没有逐小时天气数据。"',
+        'document.querySelector("#heatmapSummary").textContent = "Loading map...";': 'document.querySelector("#heatmapSummary").textContent = "正在加载地图...";',
+        "Preparing nearby locations": "正在准备附近地点",
+        "Scores load after the forecast check": "天气检查后加载评分",
+        'document.querySelector("#heatmapSummary").textContent = "Loading nearby locations...";': 'document.querySelector("#heatmapSummary").textContent = "正在加载附近地点...";',
+        "Scoring forecast...": "正在评分天气...",
+        "km away": "公里外",
+        "nearby ${payload.activity} locations | scoring weather...": "${activityName(payload.activity)}附近地点 | 正在评分天气...",
+        "Heatmap unavailable": "热力图不可用",
+        "Could not load heatmap": "无法加载热力图",
+        "Try again later": "请稍后再试",
+        "No scored locations available": "没有可评分地点",
+        "Searched location": "搜索地点",
+        "Scoring forecast": "正在评分天气",
+        "Rain ": "降雨 ",
+        "wind ": "风速 ",
+        "Temp": "温度",
+        "Gusts": "阵风",
+    }
+    for old, new in replacements.items():
+        html = html.replace(old, new)
+    return HTMLResponse(
+        content=html,
+        headers={
+            "Cache-Control": "no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
+
+
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
 
 
 @app.get("/feedback", response_class=HTMLResponse)
-def feedback_page() -> HTMLResponse:
+def feedback_page(
+    x_vercel_ip_country: Optional[str] = Header(None, alias="X-Vercel-IP-Country"),
+    cf_ipcountry: Optional[str] = Header(None, alias="CF-IPCountry"),
+    x_country_code: Optional[str] = Header(None, alias="X-Country-Code"),
+) -> HTMLResponse:
+    if _language_from_geo(
+        x_vercel_ip_country=x_vercel_ip_country,
+        cf_ipcountry=cf_ipcountry,
+        x_country_code=x_country_code,
+    ) == "zh":
+        return feedback_page_zh()
     return HTMLResponse(
         content="""
 <!doctype html>
@@ -2309,14 +2551,64 @@ def feedback_page() -> HTMLResponse:
     )
 
 
+@app.get("/feedback/zh", response_class=HTMLResponse)
+def feedback_page_zh() -> HTMLResponse:
+    response = feedback_page()
+    html = response.body.decode("utf-8")
+    replacements = {
+        '<html lang="en">': '<html lang="zh-CN">',
+        "<title>Feedback | Plan With Weather</title>": "<title>反馈 | 户外天气助手</title>",
+        "<h1>Feedback</h1>": "<h1>反馈</h1>",
+        "<p>Tell us what was confusing, inaccurate, slow, or missing.</p>": "<p>告诉我们哪里让你困惑、不准确、太慢，或还缺了什么。</p>",
+        '<a class="back-link" href="/">Back to planner</a>': '<a class="back-link" href="/zh">返回规划器</a>',
+        '<h2 id="feedbackTitle">Plan With Weather</h2>': '<h2 id="feedbackTitle">户外天气助手</h2>',
+        "<small>Feedback goes straight into the product backlog</small>": "<small>反馈会进入产品待办列表</small>",
+        ">Type\n": ">类型\n",
+        '<option value="general">General</option>': '<option value="general">一般反馈</option>',
+        '<option value="bug">Bug</option>': '<option value="bug">问题</option>',
+        '<option value="wrong_weather">Weather looks wrong</option>': '<option value="wrong_weather">天气看起来不对</option>',
+        '<option value="idea">Idea</option>': '<option value="idea">想法</option>',
+        ">Rating\n": ">评分\n",
+        '<option value="">No rating</option>': '<option value="">不评分</option>',
+        '<option value="5">5 - Great</option>': '<option value="5">5 - 很好</option>',
+        '<option value="4">4 - Good</option>': '<option value="4">4 - 不错</option>',
+        '<option value="3">3 - Mixed</option>': '<option value="3">3 - 一般</option>',
+        '<option value="2">2 - Rough</option>': '<option value="2">2 - 有点粗糙</option>',
+        '<option value="1">1 - Bad</option>': '<option value="1">1 - 不好</option>',
+        ">Location\n": ">地点\n",
+        ">Email\n": ">邮箱\n",
+        ">Message\n": ">反馈内容\n",
+        'placeholder="Optional"': 'placeholder="选填"',
+        'placeholder="What should be better?"': 'placeholder="哪里可以做得更好？"',
+        ">Send feedback</button>": ">发送反馈</button>",
+        'button.textContent = "Sending";': 'button.textContent = "发送中";',
+        '"Could not send feedback."': '"无法发送反馈。"',
+        'status.textContent = "Thanks, feedback sent.";': 'status.textContent = "谢谢，反馈已发送。";',
+        'button.textContent = "Send feedback";': 'button.textContent = "发送反馈";',
+    }
+    for old, new in replacements.items():
+        html = html.replace(old, new)
+    return HTMLResponse(
+        content=html,
+        headers={
+            "Cache-Control": "no-store, max-age=0",
+            "Pragma": "no-cache",
+        },
+    )
+
+
 @app.get("/locations")
 def locations() -> dict:
     return {"locations": list_known_locations()}
 
 
 @app.get("/api/destinations/suggest")
-def destination_suggestions(q: str = Query("", min_length=0), limit: int = Query(8, ge=1, le=20)) -> dict:
-    return {"suggestions": suggest_destinations(q, limit)}
+def destination_suggestions(
+    q: str = Query("", min_length=0),
+    limit: int = Query(8, ge=1, le=20),
+    activity: Optional[str] = Query(None),
+) -> dict:
+    return {"suggestions": suggest_destinations(q, limit, activity=activity)}
 
 
 @app.post("/api/destinations/refresh")
@@ -2338,7 +2630,13 @@ def submit_feedback(request: FeedbackRequest, user_agent: Optional[str] = Header
 
 
 @app.post("/api/nearby-locations")
-def nearby_locations(request: NearbyLocationsRequest) -> dict:
+def nearby_locations(
+    request: NearbyLocationsRequest,
+    x_vercel_ip_country: Optional[str] = Header(None, alias="X-Vercel-IP-Country"),
+    cf_ipcountry: Optional[str] = Header(None, alias="CF-IPCountry"),
+    x_country_code: Optional[str] = Header(None, alias="X-Country-Code"),
+) -> dict:
+    language = _language_from_geo(request.language, x_vercel_ip_country, cf_ipcountry, x_country_code)
     try:
         return nearby_activity_locations_response(
             location_query=request.location or "",
@@ -2346,43 +2644,63 @@ def nearby_locations(request: NearbyLocationsRequest) -> dict:
             limit=request.limit or 12,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=translate_error(str(exc), language))
     except Exception:
-        raise HTTPException(status_code=502, detail="Nearby locations are temporarily unavailable. Please try again later.")
+        raise HTTPException(status_code=502, detail=translate_error("Nearby locations are temporarily unavailable. Please try again later.", language))
 
 
 @app.post("/plan")
-def plan(request: ActivityPlanRequest) -> dict:
+def plan(
+    request: ActivityPlanRequest,
+    x_vercel_ip_country: Optional[str] = Header(None, alias="X-Vercel-IP-Country"),
+    cf_ipcountry: Optional[str] = Header(None, alias="CF-IPCountry"),
+    x_country_code: Optional[str] = Header(None, alias="X-Country-Code"),
+) -> dict:
+    language = _language_from_geo(request.language, x_vercel_ip_country, cf_ipcountry, x_country_code)
     try:
         return plan_activity(
             location_query=request.location,
             target_time_text=request.time,
             activity_text=request.activity,
             window_hours=request.window_hours or 4,
+            lang=language,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=translate_error(str(exc), language))
     except Exception:
-        raise HTTPException(status_code=502, detail="Weather data is temporarily unavailable. Please try again later.")
+        raise HTTPException(status_code=502, detail=translate_error("Weather data is temporarily unavailable. Please try again later.", language))
 
 
 @app.post("/api/forecast")
-def api_forecast(request: ForecastRequest) -> dict:
+def api_forecast(
+    request: ForecastRequest,
+    x_vercel_ip_country: Optional[str] = Header(None, alias="X-Vercel-IP-Country"),
+    cf_ipcountry: Optional[str] = Header(None, alias="CF-IPCountry"),
+    x_country_code: Optional[str] = Header(None, alias="X-Country-Code"),
+) -> dict:
+    language = _language_from_geo(request.language, x_vercel_ip_country, cf_ipcountry, x_country_code)
     try:
         return forecast_api_response(
             destination=request.destination,
             activity_type=request.activityType,
             start_time=request.startTime,
             end_time=request.endTime,
+            lang=language,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=translate_error(str(exc), language))
     except Exception:
-        raise HTTPException(status_code=500, detail="Weather data is temporarily unavailable. Please try again later.")
+        raise HTTPException(status_code=500, detail=translate_error("Weather data is temporarily unavailable. Please try again later.", language))
 
 
 @app.post("/heatmap")
-def heatmap(request: HeatmapRequest) -> dict:
+def heatmap(
+    request: HeatmapRequest,
+    x_vercel_ip_country: Optional[str] = Header(None, alias="X-Vercel-IP-Country"),
+    cf_ipcountry: Optional[str] = Header(None, alias="CF-IPCountry"),
+    x_country_code: Optional[str] = Header(None, alias="X-Country-Code"),
+) -> dict:
+    language = _language_from_geo(request.language, x_vercel_ip_country, cf_ipcountry, x_country_code)
     try:
         return score_location_heatmap(
             target_time_text=request.time,
@@ -2391,6 +2709,6 @@ def heatmap(request: HeatmapRequest) -> dict:
             location_query=request.location,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=translate_error(str(exc), language))
     except Exception:
-        raise HTTPException(status_code=502, detail="Weather data is temporarily unavailable. Please try again later.")
+        raise HTTPException(status_code=502, detail=translate_error("Weather data is temporarily unavailable. Please try again later.", language))

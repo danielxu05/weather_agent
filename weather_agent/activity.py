@@ -75,13 +75,20 @@ ACTIVITY_PROFILES: Dict[str, ActivityProfile] = {
 ACTIVITY_ALIASES = {
     "golfing": "golf",
     "golf": "golf",
+    "高尔夫": "golf",
+    "打高尔夫": "golf",
     "hike": "hiking",
     "hiking": "hiking",
     "trail": "hiking",
+    "徒步": "hiking",
+    "爬山": "hiking",
+    "登山": "hiking",
     "court": "tennis",
     "tennis": "tennis",
     "tennis court": "tennis",
     "tennis courts": "tennis",
+    "网球": "tennis",
+    "打网球": "tennis",
 }
 
 

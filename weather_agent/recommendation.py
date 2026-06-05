@@ -5,10 +5,31 @@ import os
 from typing import List, Optional
 
 from .activity import ActivityProfile, build_recommendation
+from .i18n import normalize_language, translate_text
 
 
-def _fallback_recommendation(profile: ActivityProfile, selected: dict, rating: dict, risks: List[str], alerts: Optional[List[dict]] = None) -> str:
+def _fallback_recommendation(profile: ActivityProfile, selected: dict, rating: dict, risks: List[str], alerts: Optional[List[dict]] = None, lang: str = "en") -> str:
     base = build_recommendation(profile, selected, rating, risks)
+    if normalize_language(lang) == "zh":
+        score = rating["score"]
+        if score >= 75:
+            lead = "天气条件适合这次活动。"
+        elif score >= 45:
+            lead = "天气条件可用，但需要围绕主要风险做调整。"
+        else:
+            lead = "当前天气条件不太适合这次活动。"
+
+        if profile.key == "golf":
+            action = "可以保留开球时间" if score >= 75 else "建议考虑换一个开球时间"
+        elif profile.key == "tennis":
+            action = "可以保留场地时间" if score >= 75 else "建议考虑换时段或改到室内场"
+        else:
+            action = "建议早点出发并带好保暖层" if score >= 75 else "建议缩短路线或选择风险更低的时段"
+
+        if risks:
+            return "{}{}；重点留意{}。".format(lead, action, "、".join(translate_text(risk, "zh") for risk in risks[:2]))
+        return "{}{}。".format(lead, action)
+
     alerts = alerts or []
     if alerts:
         alert_names = ", ".join(sorted(set(str(alert.get("event")) for alert in alerts if alert.get("event"))))
@@ -17,7 +38,7 @@ def _fallback_recommendation(profile: ActivityProfile, selected: dict, rating: d
     return base
 
 
-def generate_recommendation(profile: ActivityProfile, location: dict, selected: dict, rating: dict, risks: List[str], alerts: Optional[List[dict]] = None) -> str:
+def generate_recommendation(profile: ActivityProfile, location: dict, selected: dict, rating: dict, risks: List[str], alerts: Optional[List[dict]] = None, lang: str = "en") -> str:
     """Generate the user-facing recommendation.
 
     The LLM explains already-computed weather logic; it does not calculate the
@@ -25,12 +46,12 @@ def generate_recommendation(profile: ActivityProfile, location: dict, selected: 
     """
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        return _fallback_recommendation(profile, selected, rating, risks, alerts)
+        return _fallback_recommendation(profile, selected, rating, risks, alerts, lang)
 
     try:
         from openai import OpenAI
     except ImportError:
-        return _fallback_recommendation(profile, selected, rating, risks, alerts)
+        return _fallback_recommendation(profile, selected, rating, risks, alerts, lang)
 
     payload = {
         "activity": profile.key,
@@ -52,13 +73,21 @@ def generate_recommendation(profile: ActivityProfile, location: dict, selected: 
         "alerts": alerts or [],
     }
 
-    instructions = (
-        "You are an outdoor decision copilot. Explain the provided weather score and risks in plain language. "
-        "Do not recalculate the score. The decision field is authoritative: use exactly that decision and do not "
-        "describe the plan as GO, NOT IDEAL, or AVOID unless it matches the decision field. "
-        "Do not call visibility poor when visibility_m is 10000 or higher. High cloud cover and moderate UV can coexist. "
-        "Keep the answer to two concise sentences with a concrete action."
-    )
+    if normalize_language(lang) == "zh":
+        instructions = (
+            "You are an outdoor decision copilot. Explain the provided weather score and risks in Simplified Chinese. "
+            "Do not recalculate the score. The decision field is authoritative: use that decision, but explain it naturally. "
+            "Do not call visibility poor when visibility_m is 10000 or higher. High cloud cover and moderate UV can coexist. "
+            "Keep the answer to two concise Chinese sentences with a concrete action."
+        )
+    else:
+        instructions = (
+            "You are an outdoor decision copilot. Explain the provided weather score and risks in plain language. "
+            "Do not recalculate the score. The decision field is authoritative: use exactly that decision and do not "
+            "describe the plan as GO, NOT IDEAL, or AVOID unless it matches the decision field. "
+            "Do not call visibility poor when visibility_m is 10000 or higher. High cloud cover and moderate UV can coexist. "
+            "Keep the answer to two concise sentences with a concrete action."
+        )
     try:
         client = OpenAI(api_key=api_key)
         response = client.responses.create(
@@ -70,6 +99,6 @@ def generate_recommendation(profile: ActivityProfile, location: dict, selected: 
         if text:
             return text.strip()
     except Exception:
-        return _fallback_recommendation(profile, selected, rating, risks, alerts)
+        return _fallback_recommendation(profile, selected, rating, risks, alerts, lang)
 
-    return _fallback_recommendation(profile, selected, rating, risks, alerts)
+    return _fallback_recommendation(profile, selected, rating, risks, alerts, lang)

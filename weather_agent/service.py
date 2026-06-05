@@ -12,6 +12,7 @@ from .activity import ACTIVITY_PROFILES, build_action_plan, choose_requested_win
 from .cache import find_or_create_destination, get_cached_weather, list_destination_records, log_search_event, normalize_destination_name, store_weather_cache, timed_event
 from .forecast import aggregate_weather
 from .geocode import geocode_place
+from .i18n import localize_result, normalize_language
 from .locations import list_known_locations
 from .recommendation import generate_recommendation
 
@@ -131,6 +132,7 @@ def parse_target_datetime(value: str, now: Optional[datetime.datetime] = None) -
     text = value.strip().lower()
     text = re.sub(r"\s+", " ", text)
     now = now or datetime.datetime.now()
+
     try:
         return _snap_to_half_hour(datetime.datetime.fromisoformat(text).replace(tzinfo=None))
     except ValueError:
@@ -276,7 +278,7 @@ def warm_weather_cache(location_query: str, target_time_text: str) -> dict:
     }
 
 
-def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4, endpoint: str = "plan") -> dict:
+def plan_activity(location_query: str, target_time_text: str, activity_text: str, window_hours: int = 4, endpoint: str = "plan", lang: str = "en") -> dict:
     started = time.perf_counter()
     finish_request = timed_event("forecast_request", destination=location_query, activityType=activity_text)
     activity_key = normalize_activity(activity_text)
@@ -297,7 +299,9 @@ def plan_activity(location_query: str, target_time_text: str, activity_text: str
         if alert.get("event"):
             risks.append("NOAA alert: {}".format(alert["event"]))
 
-    recommendation = generate_recommendation(profile, location, selected, best["rating"], risks, weather.get("alerts"))
+    language = normalize_language(lang)
+    localized_risks = [localize_result({"risks": [risk]}, language)["risks"][0] for risk in risks] if language == "zh" else risks
+    recommendation = generate_recommendation(profile, location, selected, best["rating"], localized_risks, weather.get("alerts"), lang=language)
     action_plan = build_action_plan(profile, selected, best["rating"], risks, best["best_window"])
 
     response = {
@@ -347,16 +351,16 @@ def plan_activity(location_query: str, target_time_text: str, activity_text: str
             "duration_ms": duration_ms,
         }
     )
-    return response
+    return localize_result(response, language)
 
 
-def forecast_api_response(destination: str, activity_type: str, start_time: str, end_time: Optional[str] = None) -> dict:
+def forecast_api_response(destination: str, activity_type: str, start_time: str, end_time: Optional[str] = None, lang: str = "en") -> dict:
     window_hours = 4
     if end_time:
         requested_start = parse_target_datetime(start_time).replace(tzinfo=None)
         requested_end = parse_target_datetime(end_time).replace(tzinfo=None)
         window_hours = max(1, min(12, int((requested_end - requested_start).total_seconds() // 3600) or 1))
-    result = plan_activity(destination, start_time, activity_type, window_hours=window_hours, endpoint="api_forecast")
+    result = plan_activity(destination, start_time, activity_type, window_hours=window_hours, endpoint="api_forecast", lang=lang)
 
     location = result["location"]
     cached = bool(result.get("sources", {}).get("cached"))
