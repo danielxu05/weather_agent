@@ -38,7 +38,33 @@ def _fallback_recommendation(profile: ActivityProfile, selected: dict, rating: d
     return base
 
 
-def generate_recommendation(profile: ActivityProfile, location: dict, selected: dict, rating: dict, risks: List[str], alerts: Optional[List[dict]] = None, lang: str = "en") -> str:
+def _serialize_forecast_point(point: dict) -> dict:
+    time_value = point.get("time")
+    return {
+        "time": time_value.isoformat() if hasattr(time_value, "isoformat") else time_value,
+        "temperature_c": point.get("temperature_c"),
+        "precipitation_mm": point.get("precipitation_mm"),
+        "precipitation_probability_pct": point.get("precipitation_probability_pct"),
+        "wind_speed_kmh": point.get("wind_speed_kmh"),
+        "wind_gust_kmh": point.get("wind_gust_kmh"),
+        "cloud_cover_pct": point.get("cloud_cover_pct"),
+        "humidity_pct": point.get("humidity_pct"),
+        "uv_index": point.get("uv_index"),
+        "visibility_m": point.get("visibility_m"),
+        "freezing_level_m": point.get("freezing_level_m"),
+    }
+
+
+def generate_recommendation(
+    profile: ActivityProfile,
+    location: dict,
+    selected: dict,
+    rating: dict,
+    risks: List[str],
+    alerts: Optional[List[dict]] = None,
+    lang: str = "en",
+    forecast_window: Optional[List[dict]] = None,
+) -> str:
     """Generate the user-facing recommendation.
 
     The LLM explains already-computed weather logic; it does not calculate the
@@ -53,12 +79,14 @@ def generate_recommendation(profile: ActivityProfile, location: dict, selected: 
     except ImportError:
         return _fallback_recommendation(profile, selected, rating, risks, alerts, lang)
 
+    forecast_window = forecast_window or [selected]
     payload = {
         "activity": profile.key,
         "location": location.get("name"),
         "score": rating["score"],
         "decision": selected.get("decision"),
         "selected_time": selected["time"].isoformat(),
+        "forecast_window": [_serialize_forecast_point(point) for point in forecast_window],
         "weather": {
             "temperature_c": selected.get("temperature_c"),
             "precipitation_mm": selected.get("precipitation_mm"),
@@ -77,6 +105,7 @@ def generate_recommendation(profile: ActivityProfile, location: dict, selected: 
         instructions = (
             "You are an outdoor decision copilot. Explain the provided weather score and risks in Simplified Chinese. "
             "Do not recalculate the score. The decision field is authoritative: use that decision, but explain it naturally. "
+            "Analyze the full forecast_window across the selected activity window, not only selected_time. "
             "Do not call visibility poor when visibility_m is 10000 or higher. High cloud cover and moderate UV can coexist. "
             "Keep the answer to two concise Chinese sentences with a concrete action."
         )
@@ -85,6 +114,7 @@ def generate_recommendation(profile: ActivityProfile, location: dict, selected: 
             "You are an outdoor decision copilot. Explain the provided weather score and risks in plain language. "
             "Do not recalculate the score. The decision field is authoritative: use exactly that decision and do not "
             "describe the plan as GO, NOT IDEAL, or AVOID unless it matches the decision field. "
+            "Analyze the full forecast_window across the selected activity window, not only selected_time. "
             "Do not call visibility poor when visibility_m is 10000 or higher. High cloud cover and moderate UV can coexist. "
             "Keep the answer to two concise sentences with a concrete action."
         )

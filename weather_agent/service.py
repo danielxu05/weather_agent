@@ -301,7 +301,16 @@ def plan_activity(location_query: str, target_time_text: str, activity_text: str
 
     language = normalize_language(lang)
     localized_risks = [localize_result({"risks": [risk]}, language)["risks"][0] for risk in risks] if language == "zh" else risks
-    recommendation = generate_recommendation(profile, location, selected, best["rating"], localized_risks, weather.get("alerts"), lang=language)
+    recommendation = generate_recommendation(
+        profile,
+        location,
+        selected,
+        best["rating"],
+        localized_risks,
+        weather.get("alerts"),
+        lang=language,
+        forecast_window=best.get("context"),
+    )
     action_plan = build_action_plan(profile, selected, best["rating"], risks, best["best_window"])
 
     response = {
