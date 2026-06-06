@@ -1033,7 +1033,7 @@ def homepage(
 
       <article class="panel conditions-panel">
         <div class="panel-title">
-          <h2>Current Conditions</h2>
+          <h2>Current Forecast</h2>
           <small>Hover a metric to isolate the trend</small>
         </div>
         <div class="panel-body">
@@ -2186,7 +2186,7 @@ def homepage_zh() -> HTMLResponse:
         '<span class="meta-label">Window</span>': '<span class="meta-label">窗口</span>',
         "<h2>Score Drivers</h2>": "<h2>评分因素</h2>",
         '<small id="componentLabel">Activity model</small>': '<small id="componentLabel">活动模型</small>',
-        "<h2>Current Conditions</h2>": "<h2>当前天气</h2>",
+        "<h2>Current Forecast</h2>": "<h2>当前预报</h2>",
         "<small>Hover a metric to isolate the trend</small>": "<small>悬停指标可单独查看趋势</small>",
         "<span>Temperature</span>": "<span>温度</span>",
         "<span>Rain</span>": "<span>降雨</span>",
