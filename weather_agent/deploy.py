@@ -67,6 +67,11 @@ GENERIC_TENNIS_NAMES = {
 }
 
 
+def _clean_golf_name(name: str) -> str:
+    cleaned = _clean_hiking_name(name)
+    return re.sub(r"\bpitch\s+and\s+putt\b", "Pitch & Putt", cleaned, flags=re.IGNORECASE)
+
+
 def configure_logging() -> None:
     logging.basicConfig(
         level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -255,7 +260,7 @@ def _golf_records_from_overpass(
     reverse_cache: dict[tuple[float, float], tuple[str | None, str | None]] = {}
     for element in elements:
         tags = element.get("tags") or {}
-        name = (tags.get("name") or "").strip()
+        name = _clean_golf_name(tags.get("name") or "")
         if not name:
             continue
         latitude, longitude = _overpass_center(element)
@@ -480,6 +485,9 @@ def discover_golf_courses(
       node["leisure"="golf_course"](around:{radius},{lat},{lon});
       way["leisure"="golf_course"](around:{radius},{lat},{lon});
       relation["leisure"="golf_course"](around:{radius},{lat},{lon});
+      node["leisure"="miniature_golf"](around:{radius},{lat},{lon});
+      way["leisure"="miniature_golf"](around:{radius},{lat},{lon});
+      relation["leisure"="miniature_golf"](around:{radius},{lat},{lon});
     );
     out center tags;
     """.format(radius=radius_m, lat=center_latitude, lon=center_longitude)

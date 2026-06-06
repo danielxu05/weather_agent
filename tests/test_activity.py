@@ -13,6 +13,18 @@ def test_resolve_known_location_alias() -> None:
     assert location["terrain"] == "mountain"
 
 
+def test_resolve_green_lake_pitch_and_putt() -> None:
+    location = resolve_known_location("Green Lake Pitch & Putt")
+    assert location["name"] == "Green Lake Pitch & Putt"
+    assert location["category"] == "golf"
+
+
+def test_resolve_green_lake_defaults_to_pitch_and_putt() -> None:
+    location = resolve_known_location("green lake")
+    assert location["name"] == "Green Lake Pitch & Putt"
+    assert location["category"] == "golf"
+
+
 def test_parse_simple_relative_time() -> None:
     now = datetime.datetime(2026, 5, 16, 12, 0)
     target = parse_target_datetime("tomorrow morning", now=now)

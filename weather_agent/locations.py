@@ -124,6 +124,33 @@ KNOWN_LOCATIONS: Dict[str, dict] = {
         "terrain": "foothill",
         "aliases": ["washington national", "uw golf course"],
     },
+    "green lake pitch and putt": {
+        "name": "Green Lake Pitch & Putt",
+        "category": "golf",
+        "latitude": 47.6707,
+        "longitude": -122.3410,
+        "timezone": "America/Los_Angeles",
+        "admin1": "Washington",
+        "country": "United States",
+        "city": "Seattle",
+        "state": "WA",
+        "elevation_m": 55,
+        "terrain": "urban",
+        "aliases": [
+            "green lake",
+            "greenlake",
+            "green lake pitch n putt",
+            "greenlake pitch n putt",
+            "green lake pitch and putt",
+            "greenlake pitch and putt",
+            "green lake pitch & putt",
+            "greenlake pitch & putt",
+            "green lake golf",
+            "greenlake golf",
+            "green lake par 3",
+            "greenlake par 3",
+        ],
+    },
 }
 
 
@@ -155,4 +182,3 @@ def resolve_known_location(query: str) -> dict:
             return resolved
 
     raise ValueError("Unknown curated location '{}'. Try one of: {}.".format(query, ", ".join(sorted(loc["name"] for loc in KNOWN_LOCATIONS.values()))))
-

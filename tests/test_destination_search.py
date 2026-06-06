@@ -57,6 +57,24 @@ def test_destination_suggestion_matches_middle_token_phrase() -> None:
     assert suggestions[0]["destination"] == "The Golf Club at Newcastle"
 
 
+def test_destination_suggestion_matches_pitch_and_putt_variants() -> None:
+    index = DestinationSuggestionIndex.build(
+        [
+            {
+                "id": "1",
+                "display_name": "Green Lake Pitch & Putt",
+                "place_type": "golf",
+                "city": "Seattle",
+                "state": "WA",
+            }
+        ]
+    )
+
+    assert index.suggest("green lake pitch & putt", limit=5)[0]["destination"] == "Green Lake Pitch & Putt"
+    assert index.suggest("green lake pitch and putt", limit=5)[0]["destination"] == "Green Lake Pitch & Putt"
+    assert index.suggest("green lake pitch putt", limit=5)[0]["destination"] == "Green Lake Pitch & Putt"
+
+
 def test_static_destination_index_round_trips(tmp_path, monkeypatch) -> None:
     output_path = tmp_path / "destination_index.json"
     monkeypatch.setattr(

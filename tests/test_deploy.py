@@ -26,6 +26,31 @@ def test_golf_records_support_international_defaults(monkeypatch) -> None:
     assert records[0]["provider_place_id"] == "osm:way:123"
 
 
+def test_discover_golf_courses_includes_miniature_golf(monkeypatch) -> None:
+    captured = {}
+
+    def fake_fetch(query):
+        captured["query"] = query
+        return [
+            {
+                "type": "way",
+                "id": 360797740,
+                "center": {"lat": 47.6707129, "lon": -122.3409752},
+                "tags": {"name": "Green Lake Pitch and Putt", "leisure": "miniature_golf"},
+            }
+        ]
+
+    monkeypatch.setattr(deploy, "_fetch_overpass", fake_fetch)
+    monkeypatch.setattr(deploy, "_city_state_from_tags", lambda tags, lat, lon, cache, default_state=None: ("Seattle", default_state))
+
+    records = deploy.discover_golf_courses(radius_km=3)
+
+    assert '"leisure"="miniature_golf"' in captured["query"]
+    assert records[0]["display_name"] == "Green Lake Pitch & Putt"
+    assert records[0]["place_type"] == "golf"
+    assert records[0]["provider_place_id"] == "osm:way:360797740"
+
+
 def test_tennis_records_skip_generic_names(monkeypatch) -> None:
     monkeypatch.setattr(deploy, "_city_state_from_tags", lambda tags, lat, lon, cache, default_state=None: ("Seattle", default_state))
 

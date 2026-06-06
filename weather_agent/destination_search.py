@@ -125,7 +125,7 @@ class DestinationSuggestionIndex:
     def to_payload(self) -> dict:
         return {
             "version": 1,
-            "generated_at": datetime.datetime.now(datetime.UTC).isoformat(),
+            "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "record_count": len(self.records),
             "records": self.records,
             "prefix_to_ids": self.prefix_to_ids,
@@ -349,7 +349,8 @@ def _city_state(record: dict) -> tuple[str | None, str | None]:
 
 
 def _tokenize(value: str) -> str:
-    return _TOKEN_RE.sub(" ", normalize_destination_name(str(value))).strip()
+    normalized = _TOKEN_RE.sub(" ", normalize_destination_name(str(value))).strip()
+    return " ".join(token for token in normalized.split() if token != "and")
 
 
 def main(argv: list[str] | None = None) -> int:
